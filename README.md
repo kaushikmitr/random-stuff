@@ -178,9 +178,9 @@ plugins:
         - on: session-idle
           retain: { priority: 80, ttl: 5m }
         - on: session-suspended          # lifecycle stream
-          retain: { priority: 40, ttl: 30m }   # demote: lower cpu.retain priority
+          retain: { priority: 40, ttl: 30m }   # demote: lower retain priority
         - on: session-final              # x-llm-d-session-final, or deleted/crashed
-          release: {}                    # cpu.invalidate
+          release: {}
  
   # Placement rules
   - type: kv-placement-rules
@@ -206,16 +206,17 @@ plugins:
   - type: kv-executor
     parameters:
       tickInterval: 1s
-      backend: vllm-engine               # pluginRef to the backend below
+      backend: engine-cpu                # pluginRef to the backend below
       budget:                            # enforced per engine
         retainedBytes: 16Gi
         concurrentMoves: 4
 
-  # Location backend: each engine's CPU offload, used only by the executor
-  - name: vllm-engine
-    type: kv-vllm-engine-backend
+  # Location backend (a KVLocationBackend): each engine's CPU offload, used only by the executor
+  - name: engine-cpu
+    type: kv-engine-cpu-backend
     parameters:
-      transport: grpc                    # inline kv_hints + connector control RPC
+      engine: vllm                       # or sglang; the backend maps intents to that engine's actions
+      transport: grpc                    # inline kv_hints + the engine's control RPC
 ```
  
 Session-event rules work from day one with the existing producers and the lifecycle stream; block-type matching and `predictedTarget()` follow as producer metadata and scorer-backed prediction mature.
