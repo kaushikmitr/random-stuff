@@ -57,7 +57,7 @@ type KVLocation struct {
 }
 ```
 
-Which blocks a location holds stays in the KV index, keyed by location. Tier weights stay a scorer parameter.
+This builds on the KV index's existing `PodEntry` (`PodIdentifier`, `DeviceTier`): pod plus tier already identify a location, so `ID` and `Tier` name what is there today, and `Readers` and `Generation` are the new fields. Which blocks a location holds stays in the KV index. Tier weights stay a scorer parameter.
 
 | Location kind | Readable by | Backend | Order |
 | :---- | :---- | :---- | :---- |
