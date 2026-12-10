@@ -41,7 +41,7 @@ The configured policies share one data layer. The executor is the only part that
 
 ### KV locations
 
-A KV location is a place where blocks live. The KV index already tracks blocks per pod and tier from KV events. Locations add two things to it:
+A KV location is a place where blocks live. Locations are data in EPP's data layer, not a plugin; the three plugin types below (policies, backends and the executor) act on them. The KV index already tracks blocks per pod and tier from KV events. Locations add two things to it:
 
 1. **A location identity,** so a policy can name a location ("retain at engine-7's CPU tier").
 2. **Who can read it.** For an engine's own CPU offload that is just the engine; for shared tiers (step 3) it is every engine on the node or in the pool, from topology.
@@ -137,7 +137,7 @@ It executes intents in two ways:
 
 ## Mapping onto EPP
 
-The framework is EPP's existing data layer and plugin model, not a new engine:
+The framework is EPP's existing data layer and plugin model, not a new engine. KV locations and triggers are data-layer and hook changes; KV policies, location backends and the executor are new plugin types:
 
 | Part | In EPP | Exists today | New |
 | :---- | :---- | :---- | :---- |
