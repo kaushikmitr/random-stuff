@@ -41,7 +41,7 @@ The configured policies share one data layer. The executor is the only part that
 
 ### KV locations
 
-Intents target a KV location. The KV index already tracks blocks per pod and tier from KV events; the change is that each entry also carries a location identity, so an intent can name it ("retain at engine-7's CPU tier"). Tier weights stay a scorer parameter. Shared tiers (step 3) add one more field per location: which engines can read it, from topology.
+A KV location is a place where blocks live. The KV index already tracks blocks per pod and tier from KV events; the change is that each entry also carries a location identity, so a policy can name it ("retain at engine-7's CPU tier"). Tier weights stay a scorer parameter. Shared tiers (step 3) add one more field per location: which engines can read it, from topology.
 
 | Location kind | Readable by | Backend | Order |
 | :---- | :---- | :---- | :---- |
@@ -49,7 +49,7 @@ Intents target a KV location. The KV index already tracks blocks per pod and tie
 | A node's shared pool (#3047) | Every engine on that node | #3047 pool backend: same KV hint envelope (`kv.prefetch`/`kv.move` to the source node's pool daemon; `retain`, `kv.no_retain`, `kv.invalidate` to the holder node's pool daemon) — new envelope support on the #3047 daemon | Second |
 | A fleet-wide store | Every engine in the pool | Store backend (indexed or unindexed backing store) | Later |
 
-Each kind of location has one backend, which carries out intents and advertises which it supports. Adding a tier means adding a backend and having its owner emit KV events. When a move needs a source, the policy picks it; the wire action goes to the source (`kv.prefetch`/`kv.move`) or the destination (#2409). A shared store can also stay unindexed: policies can still migrate from it, and the hit shows up once the blocks land in an engine's CPU tier.
+Each kind of location has one backend, which carries out actions on it and advertises which actions it supports. Adding a tier means adding a backend and having its owner emit KV events. When a move needs a source, the policy picks it; the wire action goes to the source (`kv.prefetch`/`kv.move`) or the destination (#2409). A shared store can also stay unindexed: policies can still migrate from it, and the hit shows up once the blocks land in an engine's CPU tier.
 
 ### Intents
 
