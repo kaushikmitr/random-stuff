@@ -167,7 +167,7 @@ Go is the alternative for either kind: a custom algorithm implementing the same 
  
 ## Example config
  
-An illustrative EPP config, not a schema proposal or a recommended algorithm. Policies, the executor and location backends are EPP plugins; budgets are the executor's parameters, set as defaults per location kind and enforced per location instance.
+An illustrative EPP config, not a schema proposal or a recommended algorithm. Policies, the executor and location backends are EPP plugins; for simplicity it configures a single kind of location, each engine's own CPU offload; budgets are the executor's parameters, enforced per engine.
  
 ```yaml
 plugins:
@@ -178,10 +178,9 @@ plugins:
         - on: session-idle
           retain: { priority: 80, ttl: 5m }
         - on: session-suspended          # lifecycle stream
-          retain: { priority: 40, ttl: 30m }   # lower priority on engine CPU
-          demote: {}                           # kv.no_retain on secondary tiers
+          retain: { priority: 40, ttl: 30m }   # demote: lower cpu.retain priority
         - on: session-final              # x-llm-d-session-final, or deleted/crashed
-          release: {}                    # kv.invalidate / cpu.invalidate
+          release: {}                    # cpu.invalidate
  
   # Placement rules
   - type: kv-placement-rules
@@ -203,29 +202,20 @@ plugins:
             retainOnTarget: { priority: 70, ttl: 2m }
             if: transferTime() < recomputeTime()
  
-  # Executor: inline kv_hints and background intents, within budgets
+  # Executor: inline kv_hints and background intents, within the budget
   - type: kv-executor
     parameters:
       tickInterval: 1s
-      budgets:                           # defaults per kind, enforced per location instance
-        node-pool:
-          bandwidth: 10Gbps
-          retainedBytes: 64Gi
-          concurrentMoves: 8
-        engine-cpu:
-          retainedBytes: 16Gi
-          concurrentMoves: 4
+      backend: vllm-engine               # pluginRef to the backend below
+      budget:                            # enforced per engine
+        retainedBytes: 16Gi
+        concurrentMoves: 4
 
-  # Location backends: one per kind of location. Readers and tier come from the
-  # data layer's topology; a backend only carries out intents.
-  - type: kv-vllm-engine-backend
+  # Location backend: each engine's CPU offload, used only by the executor
+  - name: vllm-engine
+    type: kv-vllm-engine-backend
     parameters:
-      kind: engine-cpu                   # each engine's own CPU offload
       transport: grpc                    # inline kv_hints + connector control RPC
-  - type: kv-node-pool-backend
-    parameters:
-      kind: node-pool                    # #3047 shared pool, one per node
-      daemonPort: 5557                   # pool daemon's envelope endpoint
 ```
  
 Session-event rules work from day one with the existing producers and the lifecycle stream; block-type matching and `predictedTarget()` follow as producer metadata and scorer-backed prediction mature.
