@@ -61,7 +61,31 @@ type KVLocation struct {
 
 A location's `Kind` picks the backend plugin that acts on it: every `engine-cpu` location, whichever engine, goes through the same engine backend. The backend advertises which actions it supports. Adding a tier means adding a backend and having its owner emit KV events. When a move needs a source, the policy picks it; the wire action goes to the source (`kv.prefetch`/`kv.move`) or the destination (#2409). A shared store can also stay unindexed: policies can still migrate from it, and the hit shows up once the blocks land in an engine's CPU tier.
 
-### Intents
+### KV policies
+
+A KV policy is a plugin that decides what should happen to KV and when. It reads what the data layer knows (KV locations, prefix matches, session state, load), runs when a trigger fires (an EPP hook, a lifecycle signal or a periodic tick), and returns intents. It never calls a location itself.
+
+```go
+// KVPlacementPolicy decides what should happen to KV. Illustrative.
+type KVPlacementPolicy interface {
+    Kind() PolicyKind                                 // retention or placement; at most one of each
+    Triggers() []TriggerType                          // which triggers it runs on
+    Decide(ctx context.Context, t Trigger, s Snapshot) []Intent
+}
+
+// Intent names an outcome at a location; it says nothing about how to get there.
+type Intent struct {
+    Action   Action       // retain, demote, release, migrate, cancel
+    Blocks   []BlockHash
+    Target   LocationID   // where the outcome applies
+    Source   LocationID   // for migrate: where to copy from, chosen by the policy
+    Move     bool         // for migrate: release the source once the target is confirmed
+    Lease    *Lease       // for retain: priority and TTL
+    Revision uint64       // newer intents for the same session supersede older ones
+}
+```
+
+#### Intents
 
 Policies express outcomes; backends choose the operations.
 
