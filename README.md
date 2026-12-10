@@ -57,7 +57,7 @@ type KVLocation struct {
 }
 ```
 
-This builds on the KV index's existing `PodEntry` (`PodIdentifier`, `DeviceTier`): pod plus tier already identify a location, so `ID` and `Tier` name what is there today, and `Readers` and `Generation` are the new fields. Which blocks a location holds stays in the KV index. Tier weights stay a scorer parameter.
+`KVLocation` does not replace the KV index's `PodEntry`. Each index entry keeps its per-block fields (`Speculative`, KV cache group); its pod plus tier (`PodIdentifier`, `DeviceTier`) map to one `KVLocation`, which holds the per-location fields. `ID` and `Tier` name what the index already has; `Readers` and `Generation` are new. Which blocks a location holds stays in the KV index. Tier weights stay a scorer parameter.
 
 | Location kind | Readable by | Backend | Order |
 | :---- | :---- | :---- | :---- |
