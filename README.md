@@ -6,7 +6,7 @@ Kaushik Mitra · Dec 9, 2026
 ## Summary
 
 - **Premise:** Agent sessions come back predictably, but llm-d acts on KV only when a request arrives, and credits a hit in a shared tier only to the pod that wrote it.
-- **Proposal:** A policy framework in EPP: KV locations in the data layer, pluggable policies that emit intents, one executor that carries them out within budgets, and a backend per kind of location.
+- **Proposal:** A policy framework in EPP: KV locations in the data layer, pluggable policies that decide what should happen to KV and emit it as intents (migrate, retain, demote, release), one executor that executes those intents within budgets, and one backend for each type of location, such as engine CPU offload or node pools.
 - **Next steps:** Land KV locations first, which fixes shared-tier routing with no engine work; then the policy, executor and backend plugins, starting with retention on engine CPU offload (see Next steps).
 
 Build a framework in EPP for programmable KV placement and lifecycle management. Deployments plug in their own policies for what KV to move, retain, demote or release, and when, without the framework prescribing an algorithm, optimization objective or workload assumption.
