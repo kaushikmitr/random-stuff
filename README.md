@@ -62,7 +62,7 @@ A location's `Kind` picks the backend plugin that acts on it: every `engine-cpu`
 
 ### KV policies
 
-A KV policy is a plugin that decides what should happen to KV and when. It reads what the data layer knows (KV locations, prefix matches, session state, load), runs when a trigger fires (an EPP hook, a lifecycle signal or a periodic tick), and returns intents. It never calls a location itself.
+A KV policy is a plugin that decides what should happen to KV and when. It reads what the data layer knows (KV locations, prefix matches, session state, load), runs when a trigger fires (an EPP hook, a lifecycle signal, or the executor's periodic tick), and returns intents. It never calls a location itself.
 
 ```go
 // KVPlacementPolicy decides what should happen to KV. Illustrative.
@@ -117,7 +117,7 @@ type KVLocationBackend interface {
 
 ### KV executor
 
-The executor is the one plugin that turns intents into actions on locations. Exactly one is configured, chosen by the operator. For each intent it checks the target location's backend supports the action, applies budgets and revisions, calls the backend, renews leases, and reports outcomes back to the data layer. Policies never see it; backends only see the executor.
+The executor is the one plugin that turns intents into actions on locations. Exactly one is configured, chosen by the operator. For each intent it checks the target location's backend supports the action, applies budgets and revisions, calls the backend, renews leases, and reports outcomes back to the data layer. It also owns the periodic tick (`tickInterval`): on each tick it renews leases, re-checks budgets, and runs any policy that asked to be triggered periodically, for example to rebalance. Policies never see it; backends only see the executor.
 
 ```go
 // KVExecutor carries out intents. Illustrative.
@@ -141,7 +141,7 @@ The framework is EPP's existing data layer and plugin model, not a new engine. K
 | Part | In EPP | Exists today | New |
 | :---- | :---- | :---- | :---- |
 | KV location | Data layer: the KV index plus a location registry | The KV index's `PodEntry` (pod plus tier), from engine KV events | A location identity policies can name; readers for shared tiers (step 3) |
-| Triggers | EPP hooks, data-layer sources and producers | `PreRequest`, response and endpoint hooks; prefix match, session state and load producers | A periodic tick; session lineage (llm-d-router #3912); harness hints (llm-d-router #4210); the agent lifecycle stream (llm-d #3175) |
+| Triggers | EPP hooks, data-layer sources and producers | `PreRequest`, response and endpoint hooks; prefix match, session state and load producers | Session lineage (llm-d-router #3912); harness hints (llm-d-router #4210); the agent lifecycle stream (llm-d #3175) |
 | KV policy | A `KVPlacementPolicy` plugin type: Go, or rules in config run by a built-in rules plugin | Nothing | The plugin type and its trigger wiring |
 | KV location backend | A `KVLocationBackend` plugin type, one per kind of location | Nothing | The engine CPU backend first; #3047 node pools and stores later |
 | KV executor | A `KVExecutor` plugin, exactly one | Nothing | Inline `kv_hints` in `PreRequest`, and a background loop |
@@ -160,7 +160,7 @@ In step 1, with no out-of-band path, a lease cannot be renewed while a session s
 
 ## How it works
 
-* **Triggers come from EPP hooks and from agents.** `PreRequest` fires after routing, for example when a session's turn lands away from its blocks. The end of a response marks a session going idle or ending. Endpoint watch events mark scale-up, a chance to warm a new replica. A periodic tick covers rebalancing. Agents can also send hints, since a harness often knows what comes next before the router does. Hints come two ways: on the request, read by a producer, using the Agent Harness Protocol headers proposed in llm-d-router #4210 (`x-llm-d-session-id`, `x-llm-d-parent-session-id`, `x-llm-d-session-final`, `x-llm-d-speculative-prefill`) or a session key from an actor JWT; or as an out-of-band stream, read by a background source and keyed by the same session key.
+* **Triggers come from EPP hooks and from agents.** `PreRequest` fires after routing, for example when a session's turn lands away from its blocks. The end of a response marks a session going idle or ending. Endpoint watch events mark scale-up, a chance to warm a new replica. The executor's periodic tick covers rebalancing. Agents can also send hints, since a harness often knows what comes next before the router does. Hints come two ways: on the request, read by a producer, using the Agent Harness Protocol headers proposed in llm-d-router #4210 (`x-llm-d-session-id`, `x-llm-d-parent-session-id`, `x-llm-d-session-final`, `x-llm-d-speculative-prefill`) or a session key from an actor JWT; or as an out-of-band stream, read by a background source and keyed by the same session key.
 * **Agent session lifecycle is a concrete hint source.** llm-d #3175 proposes that Agent Substrate publish each session's lifecycle state to llm-d as a signal stream, each event carrying a verified session key, actor generation, revision and state. A producer turns those events into triggers, and policies map them to intents:
 
 | Lifecycle state | Intent |
