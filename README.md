@@ -251,7 +251,7 @@ Proposed sizing, to be confirmed with owners:
 - A particular placement or eviction algorithm, optimization objective, cost model or prediction model.
 - A universal KV block identity or storage format.
 - A guarantee that prefetched KV will be reused.
-- GPU HBM allocation or eviction, which stays with the engine.
+- GPU HBM, for now. Allocation and eviction stay with the engine; advisory GPU hints (such as demoting KV during a long tool call, then prefetching it back with vLLM #70499) are a later extension.
 - Every operation on every kind of location.
 
 ## Sources
