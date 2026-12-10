@@ -41,7 +41,7 @@ The configured policies share one data layer. The executor is the only part that
 
 ### Core abstraction: KV locations
 
-The framework never talks about tiers directly. It talks about KV locations: places where blocks can live. A location exposes its identity, its tier and read cost, which blocks it holds, which engines can read from it, and which operations it supports. Residency and accessibility are kept apart: a block in a shared pool is resident once, but readable by every engine on the node.
+The framework never talks about tiers directly. It talks about KV locations: places where blocks can live. For each location the framework knows which blocks it holds, from the owner's KV events (which also carry the tier); which engines can read it and at what read cost, from topology and config held in the data layer; and which operations it supports, advertised by its backend. Locations themselves only emit KV events. Residency and accessibility are kept apart: a block in a shared pool is resident once, but readable by every engine on the node.
 
 | Location kind | Readable by | Backend | Order |
 | :---- | :---- | :---- | :---- |
