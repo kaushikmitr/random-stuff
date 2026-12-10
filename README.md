@@ -167,7 +167,7 @@ Go is the alternative for either kind: a custom algorithm implementing the same 
  
 ## Example config
  
-An illustrative EPP config, not a schema proposal or a recommended algorithm. Policies, the executor and location backends (not shown) are EPP plugins; budgets are the executor's parameters, set as defaults per location kind and enforced per location instance.
+An illustrative EPP config, not a schema proposal or a recommended algorithm. Policies, the executor and location backends are EPP plugins; budgets are the executor's parameters, set as defaults per location kind and enforced per location instance.
  
 ```yaml
 plugins:
@@ -215,6 +215,17 @@ plugins:
         engine-cpu:
           retainedBytes: 16Gi
           concurrentMoves: 4
+
+  # Location backends: one per kind of location. Readers and tier come from the
+  # data layer's topology; a backend only carries out intents.
+  - type: kv-vllm-engine-backend
+    parameters:
+      kind: engine-cpu                   # each engine's own CPU offload
+      transport: grpc                    # inline kv_hints + connector control RPC
+  - type: kv-node-pool-backend
+    parameters:
+      kind: node-pool                    # #3047 shared pool, one per node
+      daemonPort: 5557                   # pool daemon's envelope endpoint
 ```
  
 Session-event rules work from day one with the existing producers and the lifecycle stream; block-type matching and `predictedTarget()` follow as producer metadata and scorer-backed prediction mature.
