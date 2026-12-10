@@ -100,25 +100,33 @@ Policies express outcomes; backends choose the operations.
 
 `migrate` works across pods and nodes, and between tiers (staging from a shared store into an engine's CPU tier, or flushing a CPU tier to a store). A `migrate` may carry an initial `retain` at the destination so prefetched blocks survive until the next turn. Request-time fetch is not a policy intent: it stays with routing (the existing `p2p-source-producer`), and the executor only carries it inline.
 
-### Wire format and delivery
+### KV executor
 
-The vLLM engine backend speaks vLLM's KV hint envelope (vLLM RFC #53421). vLLM handles `cpu.*` actions on its CPU offload tier and forwards `kv.*` actions through its secondary-tier adapter (#53624) without reading them. The backend translates each intent into an envelope action:
+The executor is the one plugin that turns intents into actions on locations. Exactly one is configured, chosen by the operator. For each intent it checks the target location's backend supports the action, applies budgets and revisions, calls the backend, renews leases, and reports outcomes back to the data layer. Policies never see it; backends only see the executor.
 
-| Intent | Envelope action | Received by | Meaning and status |
-| :---- | :---- | :---- | :---- |
-| `retain` | `cpu.retain` | Holder engine | Best-effort lease (priority + TTL) on the CPU tier. Merged in vLLM (#70151) |
-| `demote` | `kv.no_retain` (secondary tiers); lower-priority `cpu.retain` or `cpu.release` (engine CPU) | Holder tier or engine | Set or clear "don't keep" advice on named blocks (`kv.no_retain` reaches secondary tiers via #53624; on main branch, not yet in vLLM's CI-pinned version). vLLM's CPU tier has no `demote` verb and approximates it with lower retain priority or release |
-| `release` | `cpu.invalidate` (engine CPU), or `kv.invalidate` (secondary tiers) | Holder engine or tier | Drop named blocks unless in use; `cpu.release` only clears a lease and is not removal. `cpu.*` merged in vLLM (#70151, #71189); `kv.invalidate` is on a secondary tier's main branch via #53624 |
-| `migrate` (copy) | `kv.prefetch` | Source (or destination in #2409) | Source has a destination endpoint fetch named blocks from it (or the destination pulls over P2P in #2409). Implemented on a secondary tier's main branch; proactive use without a live request needs the connector control RPC (vLLM #68331, plus a gRPC `Control` method), exact 64-bit block hashes (vLLM #71018, merged: hint payloads sent as `payload_json`), and engine block hashes in the router index (llm-d-router #4329) |
-| `migrate` (move) | `kv.move` | Source | `kv.prefetch`, then the source drops its copy. Same transport and status as `kv.prefetch` |
-| Request-time fetch (routing, not policy) | `kv.fetch` / `kv.evict_on_fetch` | Destination | Pull named blocks from a source endpoint for a live request; `kv.evict_on_fetch` then drops the source copy. `kv.fetch` is in the secondary-tier version vLLM CI pins today; `kv.evict_on_fetch` is on its main branch |
+```go
+// KVExecutor carries out intents. Illustrative.
+type KVExecutor interface {
+    // Inline: called in PreRequest; returns kv_hints for the outgoing request.
+    Attach(ctx context.Context, req *Request, intents []Intent) KVHints
+    // Background: queues intents and returns at once; its own loop runs them.
+    Submit(intents []Intent)
+}
 
-Policies stay at the intent level, not the wire format. Each backend advertises which intents it supports: secondary tiers handle `demote` via `kv.no_retain` and `release` via `kv.invalidate`, while vLLM's CPU tier supports `retain` leases via `cpu.retain` and approximates `demote`. A backend for a new kind of location implements the same intent interface.
+// KVLocationBackend acts on one kind of location. Illustrative.
+type KVLocationBackend interface {
+    Supports() []Action
+    Encode(intent Intent) []EnvelopeAction            // inline: e.g. retain -> cpu.retain
+    Execute(ctx context.Context, intent Intent) (OpID, error) // background
+    Poll(ctx context.Context, op OpID) Outcome
+    Cancel(ctx context.Context, op OpID) error
+}
+```
 
-The envelope travels over one of two paths:
+It executes intents in two ways:
 
-* **Inline on a live request (`kv_hints`):** request-time `kv.fetch` / `kv.evict_on_fetch`, and opportunistic `retain`, `demote` or `release` targeting the chosen engine, ride on the outgoing request as `kv_hints` on the `vllm.Inference` gRPC API, llm-d's default transport to vLLM. EPP writes them in `PreRequest`, as llm-d-router #4303 does for `kv.fetch`. This path does no network I/O of its own: only envelope serialization and budget accounting.
-* **Out-of-band over control RPC:** proactive actions (`kv.prefetch`, `kv.move`, idle-session `retain` renewals, lifecycle-driven `kv.no_retain` / `kv.invalidate` / `cpu.invalidate`) run from the executor's background loop, over the engine's connector control RPC (vLLM #68331 adds it as `POST /v1/kv_connector/rpc`; a gRPC `Control` method calling the same `kv_connector_rpc` keeps EPP on gRPC), or the node's pool daemon for #3047 node pools (new work: today the #3047 daemon speaks ZMQ `lookup`/`prepare_load`/`prepare_store`, not the KV hint envelope).
+* **Inline, on a live request.** When the intent targets the engine a request is already going to, the executor asks the backend to encode it as KV hint envelope actions (for example `retain` as `cpu.retain`, `release` as `cpu.invalidate`) and attaches them to the request as `kv_hints` on the `vllm.Inference` gRPC API, in `PreRequest`, as llm-d-router #4303 does for `kv.fetch`. No extra network call; it works with vLLM today.
+* **In the background, with no request.** Everything else (prefetch and move, renewing an idle session's lease, lifecycle-driven release) goes on a queue. The executor's own loop, started with EPP like other background data sources, runs it within budgets through the backend: for engines, over the connector control RPC (vLLM #68331, plus a gRPC `Control` method); for #3047 node pools, over the pool daemon (new envelope support).
 
 ## Mapping onto EPP
 
