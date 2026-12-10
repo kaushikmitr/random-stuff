@@ -7,7 +7,7 @@ Kaushik Mitra · Dec 9, 2026
 
 - **Premise:** Agent sessions come back predictably, but llm-d acts on KV only when a request arrives: nothing moves, keeps or drops a session's KV ahead of its next turn, and different workloads want different policies for doing so.
 - **Proposal:** A policy framework in EPP: KV locations in the data layer, pluggable policies that decide what should happen to KV and emit it as intents (migrate, retain, demote, release), one executor that executes those intents within budgets, and one backend for each type of location, such as engine CPU offload or node pools.
-- **Next steps:** Add KV locations to the data layer, then the policy, executor and backend plugins, starting with session retention on engine CPU offload, which works with vLLM today (see Next steps).
+- **Next steps:** Ship a thin slice first, session retention on engine CPU offload through every layer, which works with vLLM today; then out-of-band actions, then more kinds of location (see Rollout).
 
 Build a framework in EPP for programmable KV placement and lifecycle management. Deployments plug in their own policies for what KV to move, retain, demote or release, and when, without the framework prescribing an algorithm, optimization objective or workload assumption.
 
@@ -19,7 +19,7 @@ The framework separates three concerns, and reuses EPP's existing data layer and
 
 Policies can be rules in config, run by a built-in rules plugin, or custom Go. A deployment can mix the two, with at most one policy per kind: for example, retention as rules and placement in Go.
 
-It lands in two steps. The first adds KV locations to the data layer: where KV lives, which engines can read it, and at what tier or read cost. The second adds the policies, executor and backends that act on locations ahead of a request.
+It lands in three steps: session retention on engine CPU offload through every layer, then actions with no request in flight, then more kinds of location (see Rollout).
 
 This doc defines the framework's contracts, not a placement algorithm. The policies and config below show how a policy can use the framework; they are not requirements on every policy.
 
@@ -103,18 +103,17 @@ The framework is EPP's existing data layer and plugin model, not a new engine:
 | Policy | A `KVPlacementPolicy` plugin type: Go, or rules in config run by a built-in rules plugin | Nothing | The plugin type and its trigger wiring |
 | Execution | A `KVExecutor` plugin, plus a `KVLocationBackend` plugin type per kind of location | Nothing | Executor and backends |
 
-## Two steps
+## Rollout
 
-The framework lands in two steps, and the first stands on its own.
+The framework lands in three steps. The first is a thin slice through every layer that works with vLLM today.
 
-| Step | What it adds | What it fixes | Depends on |
+| Step | What it adds | What it delivers | Depends on |
 | :---- | :---- | :---- | :---- |
-| 1. KV locations in the data layer | Locations with readers and tier or read cost, and residency per indexed location from KV events (or polling), consumed by the existing prefix producers | The model policies act on: where KV lives and who can read it. As a side effect, routing credits shared-tier hits to every reader | No new vLLM engine functionality. The location owner must expose residency through events or polling; this may require integration work in a pool daemon or store |
-| 2. Policies, executor and backends | The `KVPlacementPolicy` plugin type, the executor plugin and `KVLocationBackend`s, a first rules policy, then Go policies and more backends | Acting ahead of a request: `migrate`, `retain`, `demote` and `release` | #2409, the connector control RPC (vLLM #68331, plus a gRPC `Control` method), and exact 64-bit block hashes (vLLM #71018, merged; llm-d-router #4329); for node pools, #3047 Phase 2 plus KV hint envelope support on the #3047 daemon |
+| 1. Retention on engine CPU, inline | The `KVPlacementPolicy`, `KVExecutor` and `KVLocationBackend` plugin types; engine CPU offload as the only kind of location, using the tiers today's index already tracks per pod; session retention rules; delivery inline as `kv_hints` on the request | A session's KV is kept while it is live, kept at lower priority when suspended, and released when it ends | Nothing new: `cpu.retain` and `cpu.invalidate` are merged in vLLM (#70151, #71189), and `kv_hints` ride on `vllm.Inference` gRPC |
+| 2. Acting with no request in flight | The executor's background path; lease renewal; `migrate`; lifecycle triggers | Idle sessions keep their leases; KV is prefetched or moved ahead of a session's next turn | The connector control RPC (vLLM #68331, plus a gRPC `Control` method), #2409, real block hashes (vLLM #71018, merged; llm-d-router #4329), and the #3175 lifecycle stream |
+| 3. More kinds of location | #3047 node pools and shared stores, with readers and tier in the data layer | Moves and retention on shared tiers; as a side effect, routing credits a shared-tier hit to every reader | #3047 Phase 2 plus KV hint envelope support on its daemon; residency events or polling from stores |
 
-Readers and tier metadata live in the data layer, not in backends, because scoring needs them even where nothing acts on a location. Backends only carry out intents.
-
-Deployments that use approximate prefix producers, which read no events, need a shared store's events or polling for step 1.
+In step 1, with no out-of-band path, a lease cannot be renewed while a session sits idle: the policy sets a TTL on the session's last request long enough to cover the expected gap, and the lease lapses safely if the session does not return. Readers and tier metadata live in the data layer, not in backends, because scoring needs them even where nothing acts on a location; deployments that use approximate prefix producers need a shared store's events or polling for step 3.
 
 ## How it works
 
@@ -235,9 +234,9 @@ The first two reference policies are one of each: session retention (retain whil
 
 Proposed sizing, to be confirmed with owners:
 
-- **Short term (2-3 weeks):** step 1. Add KV locations, with their readers and tier, to the data layer.
-- **Mid term (4-6 weeks):** the core of step 2. The `KVPlacementPolicy`, `KVExecutor` and `KVLocationBackend` plugin types, with the engine CPU offload backend and session retention rules on `cpu.retain` / `cpu.invalidate`, which work today. Align with Agent Substrate on lifecycle signals and header naming.
-- **Long term (a quarter):** proactive `migrate`, once the connector control RPC (with a gRPC method) and real block hashes (#4329) land; a #3047 node-pool backend; placement policies benchmarked against pull-on-request.
+- **Short term (2-3 weeks):** step 1. The three plugin types, the engine CPU backend and session retention rules, inline on gRPC. Align with Agent Substrate on lifecycle signals and header naming.
+- **Mid term (4-6 weeks):** step 2. The executor's background path and lease renewal once the connector control RPC has a gRPC method; then `migrate` once #2409 and #4329 land.
+- **Long term (a quarter):** step 3. A #3047 node-pool backend and shared stores; placement policies benchmarked against pull-on-request.
 
 ## Non-goals
 
