@@ -5,9 +5,9 @@ Kaushik Mitra · Dec 9, 2026
 
 ## Summary
 
-- **Premise:** Agent sessions come back predictably, but llm-d acts on KV only when a request arrives, and credits a hit in a shared tier only to the pod that wrote it.
+- **Premise:** Agent sessions come back predictably, but llm-d acts on KV only when a request arrives: nothing moves, keeps or drops a session's KV ahead of its next turn, and different workloads want different policies for doing so.
 - **Proposal:** A policy framework in EPP: KV locations in the data layer, pluggable policies that decide what should happen to KV and emit it as intents (migrate, retain, demote, release), one executor that executes those intents within budgets, and one backend for each type of location, such as engine CPU offload or node pools.
-- **Next steps:** Land KV locations first, which fixes shared-tier routing with no engine work; then the policy, executor and backend plugins, starting with retention on engine CPU offload (see Next steps).
+- **Next steps:** Add KV locations to the data layer, then the policy, executor and backend plugins, starting with session retention on engine CPU offload, which works with vLLM today (see Next steps).
 
 Build a framework in EPP for programmable KV placement and lifecycle management. Deployments plug in their own policies for what KV to move, retain, demote or release, and when, without the framework prescribing an algorithm, optimization objective or workload assumption.
 
@@ -19,17 +19,17 @@ The framework separates three concerns, and reuses EPP's existing data layer and
 
 Policies can be rules in config, run by a built-in rules plugin, or custom Go. A deployment can mix the two, with at most one policy per kind: for example, retention as rules and placement in Go.
 
-It lands in two steps. The first adds KV locations to the data layer: each location carries which engines can read it and its tier or read cost, so every engine that can read a shared tier gets credit for a hit there, weighted by how costly that tier is to read. That alone fixes routing for the shared tiers llm-d already supports, and needs no new engine work. The second adds the policies, executor and backends that act on locations ahead of a request.
+It lands in two steps. The first adds KV locations to the data layer: where KV lives, which engines can read it, and at what tier or read cost. The second adds the policies, executor and backends that act on locations ahead of a request.
 
 This doc defines the framework's contracts, not a placement algorithm. The policies and config below show how a policy can use the framework; they are not requirements on every policy.
 
 ## Context
 
-Shared KV tiers already run with llm-d, and the router can't see that they are shared. In the tiered prefix cache guide, a shared store gives every engine one pool, so a prefix written by one pod is a hit on any pod. The router tracks each prefix per pod, so it credits the hit only to the pod that wrote it and keeps pulling the session's turns back there, even when that pod is busy and another pod would get the same hit. #3047's node pools have the same gap within a node; llm-d-router #2586 proposed node and pool identities for it and was closed unmerged.
+The mechanisms for acting on KV ahead of a request already exist. vLLM carries the KV hint envelope (#53423), handles `cpu.retain` and `cpu.release` / `cpu.invalidate` leases on its CPU offload tier (#70151, #71189), and forwards `kv.*` actions untouched through its secondary-tier adapter (#53624), where at least one vLLM secondary tier handles `kv.fetch` in the version vLLM CI pins today and implements the full `kv.*` set (`kv.evict_on_fetch`, `kv.prefetch`, `kv.move`, `kv.no_retain`, `kv.invalidate`) on its main branch. llm-d-router #2409 proposes P2P migration on vLLM's own offloading connector, and llm-d #3047 adds shared node pools as another place blocks can land.
 
-Separately, the mechanisms for acting on KV ahead of a request already exist. vLLM carries the KV hint envelope (#53423), handles `cpu.retain` and `cpu.release` / `cpu.invalidate` leases on its CPU offload tier (#70151, #71189), and forwards `kv.*` actions untouched through its secondary-tier adapter (#53624), where at least one vLLM secondary tier handles `kv.fetch` in the version vLLM CI pins today and implements the full `kv.*` set (`kv.evict_on_fetch`, `kv.prefetch`, `kv.move`, `kv.no_retain`, `kv.invalidate`) on its main branch. llm-d-router #2409 proposes P2P migration on vLLM's own offloading connector, and llm-d #3047 adds shared node pools as another place blocks can land.
+What's missing is the layer that decides when to use those actions: where policies run, what they see, and how their decisions reach a tier safely. Different workloads want different policies, so that layer has to let anyone plug in their own. That is this doc.
 
-What's missing is a model of where KV lives and who can read it, and the layer that decides when to use those actions: where policies run, what they see, and how their decisions reach a tier safely. Different workloads want different policies, so that layer has to let anyone plug in their own. That is this doc.
+A side benefit of modelling locations: today the router credits a hit in a shared tier (a shared store, or a #3047 node pool) only to the pod that wrote it, because it tracks prefixes per pod. Knowing which engines can read each location fixes that too (llm-d-router #2586 tried node and pool identities for it and was closed unmerged).
 
 It is also where the [Agent Substrate x llm-d co-design](https://docs.google.com/document/d/1LoRJpnDmBof1hgrDYo0T_aYr9jYO7ubMhiL1Ybmd2Mg/edit?resourcekey=0-As34s4cNFZxGDH7UjYQAPg) ideas for KV would run in llm-d (demoting KV during long tool calls, warming it on resume, copying a parent prefix on forks), in line with that doc's principle that only the router directs KV placement.
 
@@ -109,12 +109,12 @@ The framework lands in two steps, and the first stands on its own.
 
 | Step | What it adds | What it fixes | Depends on |
 | :---- | :---- | :---- | :---- |
-| 1. KV locations in the data layer | Locations with readers and tier or read cost, and residency per indexed location from KV events (or polling), consumed by the existing prefix producers | Routing for shared tiers: a hit in a shared store or a #3047 pool is credited to every engine that can read it, keeping tier-aware scoring, so turns are no longer pulled back to the pod that wrote the prefix | No new vLLM engine functionality. The location owner must expose residency through events or polling; this may require integration work in a pool daemon or store |
+| 1. KV locations in the data layer | Locations with readers and tier or read cost, and residency per indexed location from KV events (or polling), consumed by the existing prefix producers | The model policies act on: where KV lives and who can read it. As a side effect, routing credits shared-tier hits to every reader | No new vLLM engine functionality. The location owner must expose residency through events or polling; this may require integration work in a pool daemon or store |
 | 2. Policies, executor and backends | The `KVPlacementPolicy` plugin type, the executor plugin and `KVLocationBackend`s, a first rules policy, then Go policies and more backends | Acting ahead of a request: `migrate`, `retain`, `demote` and `release` | #2409, the connector control RPC (vLLM #68331, plus a gRPC `Control` method), and exact 64-bit block hashes (vLLM #71018, merged; llm-d-router #4329); for node pools, #3047 Phase 2 plus KV hint envelope support on the #3047 daemon |
 
 Readers and tier metadata live in the data layer, not in backends, because scoring needs them even where nothing acts on a location. Backends only carry out intents.
 
-Step 1 can be measured without any prediction: run the tiered prefix cache guide with a shared store, and compare TTFT and load balance with per-pod crediting against crediting every reader. Deployments that use approximate prefix producers, which read no events, need the store's events or polling for step 1.
+Deployments that use approximate prefix producers, which read no events, need a shared store's events or polling for step 1.
 
 ## How it works
 
@@ -235,7 +235,7 @@ The first two reference policies are one of each: session retention (retain whil
 
 Proposed sizing, to be confirmed with owners:
 
-- **Short term (2-3 weeks):** step 1. Add readers and tier to KV locations in the data layer and credit shared-tier hits to every reader. Measure TTFT and load balance on the tiered prefix cache guide.
+- **Short term (2-3 weeks):** step 1. Add KV locations, with their readers and tier, to the data layer.
 - **Mid term (4-6 weeks):** the core of step 2. The `KVPlacementPolicy`, `KVExecutor` and `KVLocationBackend` plugin types, with the engine CPU offload backend and session retention rules on `cpu.retain` / `cpu.invalidate`, which work today. Align with Agent Substrate on lifecycle signals and header naming.
 - **Long term (a quarter):** proactive `migrate`, once the connector control RPC (with a gRPC method) and real block hashes (#4329) land; a #3047 node-pool backend; placement policies benchmarked against pull-on-request.
 
