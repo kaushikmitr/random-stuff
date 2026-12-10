@@ -31,18 +31,7 @@ Separately, the mechanisms for acting on KV ahead of a request already exist. vL
 
 What's missing is a model of where KV lives and who can read it, and the layer that decides when to use those actions: where policies run, what they see, and how their decisions reach a tier safely. Different workloads want different policies, so that layer has to let anyone plug in their own. That is this doc.
 
-## Relation to the Agent Substrate co-design
-
-The [Agent Substrate x llm-d co-design doc](https://docs.google.com/document/d/1LoRJpnDmBof1hgrDYo0T_aYr9jYO7ubMhiL1Ybmd2Mg/edit?resourcekey=0-As34s4cNFZxGDH7UjYQAPg) sets the principle that only the router directs KV placement. This framework is where that happens in llm-d, and its runtime co-scheduling ideas are policies on it:
-
-| Co-design idea | On this framework |
-| :---- | :---- |
-| Demote a session's KV during a long tool call, prefetch it before the tool finishes | Retention policy (`demote`) triggered by a tool-latency estimate; placement policy (`migrate`) to bring it back |
-| On suspend, move KV to shared storage; on resume, prefetch it while the actor warms | Lifecycle retention (`demote` or `migrate` to the store) and placement (`migrate` on resume) |
-| On delete, purge KV across tiers | `release` |
-| On a fork into N branches, copy the parent prefix to K replicas | Placement policy issuing K `migrate` (copy) intents |
-
-Its lifecycle inference and its LLM and tool-call latency estimators become producers here. Its session state API (`POST /v1/sessions/{id}/state`) and `X-Agent-*` headers are trigger sources alongside #3175's stream and #4210's `x-llm-d-*` headers, which should converge on one naming. One difference to settle: the co-design doc demotes KV across HBM, DRAM and G3, while this framework leaves HBM to the engine and acts only on secondary tiers.
+It is also where the [Agent Substrate x llm-d co-design](https://docs.google.com/document/d/1LoRJpnDmBof1hgrDYo0T_aYr9jYO7ubMhiL1Ybmd2Mg/edit?resourcekey=0-As34s4cNFZxGDH7UjYQAPg) ideas for KV would run in llm-d (demoting KV during long tool calls, warming it on resume, copying a parent prefix on forks), in line with that doc's principle that only the router directs KV placement.
 
 ## The framework
 
