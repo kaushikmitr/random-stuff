@@ -41,7 +41,23 @@ The configured policies share one data layer. The executor is the only part that
 
 ### KV locations
 
-A KV location is a place where blocks live. The KV index already tracks blocks per pod and tier from KV events; the change is that each entry also carries a location identity, so a policy can name it ("retain at engine-7's CPU tier"). Tier weights stay a scorer parameter. Shared tiers (step 3) add one more field per location: which engines can read it, from topology.
+A KV location is a place where blocks live. The KV index already tracks blocks per pod and tier from KV events. Locations add two things to it:
+
+1. **A location identity,** so a policy can name a location ("retain at engine-7's CPU tier").
+2. **Who can read it.** For an engine's own CPU offload that is just the engine; for shared tiers (step 3) it is every engine on the node or in the pool, from topology.
+
+```go
+// KVLocation is one place KV blocks can live. Illustrative.
+type KVLocation struct {
+    ID         LocationID   // stable identity, e.g. "engine-7/cpu" or "node-a/pool"
+    Kind       LocationKind // engine-cpu, node-pool or store; selects the backend
+    Tier       Tier         // from KV events (cpu, storage, ...); the scorer weights it
+    Readers    []EndpointID // engines that can read it; only the owner for engine CPU
+    Generation uint64       // the instance behind it; residency is cleared when it changes
+}
+```
+
+Which blocks a location holds stays in the KV index, keyed by location. Tier weights stay a scorer parameter.
 
 | Location kind | Readable by | Backend | Order |
 | :---- | :---- | :---- | :---- |
