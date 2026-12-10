@@ -35,14 +35,7 @@ It is also where the [Agent Substrate x llm-d co-design](https://docs.google.com
 
 ## The framework
 
-```mermaid
-flowchart LR
-  P[Policy plugins] -->|intents| X[KV executor]
-  D[EPP data layer] --> P
-  X -->|validated operations| B[Location backends]
-  B --> L[(KV locations)]
-  L -->|KV events / observations| D
-```
+![KV placement framework: policies decide, the executor acts, backends reach the locations](kv-placement-framework.png)
 
 The configured policies share one data layer. The executor is the only part that reaches a KV location, so a badly behaved policy can spend its budget but can't hoard memory or flood the network. Placement and retention actions manage secondary tiers (engine CPU offload, node pools, shared stores); GPU HBM remains engine-managed and is observed read-only via KV events for routing.
 
