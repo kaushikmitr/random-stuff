@@ -7,7 +7,6 @@ Kaushik Mitra · Dec 9, 2026
 
 - **Premise:** Agent sessions come back predictably, but llm-d acts on KV only when a request arrives: nothing moves, keeps or drops a session's KV ahead of its next turn, and different workloads want different policies for doing so.
 - **Proposal:** A policy framework in EPP: KV locations in the data layer, pluggable policies that decide what should happen to KV and emit it as intents (migrate, retain, demote, release), one executor that executes those intents within budgets, and one backend for each type of location, such as engine CPU offload or node pools.
-- **Next steps:** Ship a thin slice first, session retention on engine CPU offload through every layer, which works with vLLM today; then out-of-band actions, then more kinds of location (see Rollout).
 
 Build a framework in EPP for programmable KV placement and lifecycle management. Deployments plug in their own policies for what KV to move, retain, demote or release, and when, without the framework prescribing an algorithm, optimization objective or workload assumption.
 
