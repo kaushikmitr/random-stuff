@@ -100,6 +100,22 @@ Policies express outcomes; backends choose the operations.
 
 `migrate` works across pods and nodes, and between tiers (staging from a shared store into an engine's CPU tier, or flushing a CPU tier to a store). A `migrate` may carry an initial `retain` at the destination so prefetched blocks survive until the next turn. Request-time fetch is not a policy intent: it stays with routing (the existing `p2p-source-producer`), and the executor only carries it inline.
 
+### KV location backend
+
+A KV location backend is a plugin that knows how to act on one `Kind` of location, such as engine CPU offload or #3047 node pools. One backend serves every location of its kind: every `engine-cpu` location, whichever engine, goes through the same engine backend. It advertises which actions it supports, translates an intent into that location's native actions (for engine CPU on vLLM, `retain` becomes `cpu.retain` and `release` becomes `cpu.invalidate`), and reports how each operation ends. Only the executor calls it.
+
+```go
+// KVLocationBackend acts on one kind of location. Illustrative.
+type KVLocationBackend interface {
+    Kind() LocationKind
+    Supports() []Action
+    Encode(intent Intent) []EnvelopeAction                    // inline: actions to attach to a request
+    Execute(ctx context.Context, intent Intent) (OpID, error) // background
+    Poll(ctx context.Context, op OpID) Outcome
+    Cancel(ctx context.Context, op OpID) error
+}
+```
+
 ### KV executor
 
 The executor is the one plugin that turns intents into actions on locations. Exactly one is configured, chosen by the operator. For each intent it checks the target location's backend supports the action, applies budgets and revisions, calls the backend, renews leases, and reports outcomes back to the data layer. Policies never see it; backends only see the executor.
@@ -112,15 +128,6 @@ type KVExecutor interface {
     // Background: queues intents and returns at once; its own loop runs them.
     Submit(intents []Intent)
 }
-
-// KVLocationBackend acts on one kind of location. Illustrative.
-type KVLocationBackend interface {
-    Supports() []Action
-    Encode(intent Intent) []EnvelopeAction            // inline: e.g. retain -> cpu.retain
-    Execute(ctx context.Context, intent Intent) (OpID, error) // background
-    Poll(ctx context.Context, op OpID) Outcome
-    Cancel(ctx context.Context, op OpID) error
-}
 ```
 
 It executes intents in two ways:
@@ -132,12 +139,13 @@ It executes intents in two ways:
 
 The framework is EPP's existing data layer and plugin model, not a new engine:
 
-| Layer | In EPP | Exists today | New |
+| Part | In EPP | Exists today | New |
 | :---- | :---- | :---- | :---- |
-| Event streams (background) | Data-layer sources that producers bind to. Policies never read raw events | Engine KV events, consumed by the prefix-cache, session and in-flight load producers | KV events from indexed shared locations (pool daemons, event-emitting stores), each naming its location and credited to every reader with its tier and cost; agent lifecycle stream (llm-d #3175) |
-| Producers (what policies read) | `DataProducer`s | Prefix match over a per-pod, tier-aware index built from KV events; session state; endpoint load metrics; request parsing | Session lineage (llm-d-router #3912, open); engine block hashes in the KV index (llm-d-router #4329); request hints from the Agent Harness Protocol (llm-d-router #4210, open): session and parent session ids, session-final, speculative prefill |
-| Policy | A `KVPlacementPolicy` plugin type: Go, or rules in config run by a built-in rules plugin | Nothing | The plugin type and its trigger wiring |
-| Execution | A `KVExecutor` plugin, plus a `KVLocationBackend` plugin type per kind of location | Nothing | Executor and backends |
+| KV location | Data layer: the KV index plus a location registry | The KV index's `PodEntry` (pod plus tier), from engine KV events | A location identity policies can name; readers for shared tiers (step 3) |
+| Triggers | EPP hooks, data-layer sources and producers | `PreRequest`, response and endpoint hooks; prefix match, session state and load producers | A periodic tick; session lineage (llm-d-router #3912); harness hints (llm-d-router #4210); the agent lifecycle stream (llm-d #3175) |
+| KV policy | A `KVPlacementPolicy` plugin type: Go, or rules in config run by a built-in rules plugin | Nothing | The plugin type and its trigger wiring |
+| KV location backend | A `KVLocationBackend` plugin type, one per kind of location | Nothing | The engine CPU backend first; #3047 node pools and stores later |
+| KV executor | A `KVExecutor` plugin, exactly one | Nothing | Inline `kv_hints` in `PreRequest`, and a background loop |
 
 ## Rollout
 
