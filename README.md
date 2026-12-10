@@ -39,11 +39,9 @@ It is also where the [Agent Substrate x llm-d co-design](https://docs.google.com
 
 The configured policies share one data layer. The executor is the only part that reaches a KV location, so a badly behaved policy can spend its budget but can't hoard memory or flood the network. Placement and retention actions manage secondary tiers (engine CPU offload, node pools, shared stores); GPU HBM remains engine-managed and is observed read-only via KV events for routing.
 
-### Core abstraction: KV locations
+### KV locations
 
-The framework never talks about tiers directly. It talks about KV locations: a name for a place where blocks live, which an intent can target ("retain at engine-7's CPU tier"). Today a location is simply an entry the prefix index already keeps, one pod's tier, built from that pod's KV events; how much a hit in each tier is worth stays a scorer parameter (today's tier weights), and transfer time is a parameter benchmarked separately. So for engine CPU offload, step 1 needs no data-layer change: the only new thing is being able to name a location in an intent. Each location's backend advertises which operations it supports, and the executor checks them.
-
-What locations add later is who can read them. A shared tier is resident once but readable by many engines: every engine on a node reads its #3047 pool, and every engine reads a fleet-wide store. That needs a small location registry in the data layer, holding each shared location's readers from topology in config or discovery. It arrives with shared tiers in step 3.
+Intents target a KV location. The KV index already tracks blocks per pod and tier from KV events; the change is that each entry also carries a location identity, so an intent can name it ("retain at engine-7's CPU tier"). Tier weights stay a scorer parameter. Shared tiers (step 3) add one more field per location: which engines can read it, from topology.
 
 | Location kind | Readable by | Backend | Order |
 | :---- | :---- | :---- | :---- |
@@ -51,13 +49,7 @@ What locations add later is who can read them. A shared tier is resident once bu
 | A node's shared pool (#3047) | Every engine on that node | #3047 pool backend: same KV hint envelope (`kv.prefetch`/`kv.move` to the source node's pool daemon; `retain`, `kv.no_retain`, `kv.invalidate` to the holder node's pool daemon) — new envelope support on the #3047 daemon | Second |
 | A fleet-wide store | Every engine in the pool | Store backend (indexed or unindexed backing store) | Later |
 
-Three things follow from this:
-
-* **Residency comes from KV events, one stream per indexed location.** Each indexed location's owner emits KV events: engines for their own offload, a pool daemon for a node pool, or a store that opts into event-driven or polled indexing. A fleet-wide store can also stay **unindexed** in EPP, keeping the router storage-unaware (tracking GPU and CPU tiers only), while still being registered as a location that policies can migrate from or to; once a target pod stages blocks into its CPU tier, that tier's normal KV events make the hit visible to routing. As today, producers consume KV events and build the index; policies read the producers' output, never the raw events. Which engines can read a shared location is not emitted. From step 3, the location registry holds it from topology in config or Kubernetes endpoint and node discovery: an engine reads its own offload, every engine on a node reads that node's pool, every engine reads a fleet store. For indexed shared locations, the data layer then credits a hit to every reader while keeping the location's tier, so the existing tier-aware scorer still tells GPU, CPU offload, node pools and remote stores apart, without special identities in the index.
-* **Intents name a target location.** A policy says "migrate these blocks to location L" or "retain them at L". The policy determines the source location when one is needed, using the observations available through the data layer. The executor and backend carry out the intent; neither prescribes a source-selection algorithm. The wire action may be addressed to the source (`kv.prefetch`/`kv.move`) or the destination (#2409).
-* **The backend for that location carries the intent out.** Adding a new tier means adding a backend, registering its locations, and (for indexed tiers) having its owner emit KV events, with no change to policies or the executor.
-
-Without a shared tier, a migrate copies blocks into one engine's CPU offload, so only that engine gets the hit, rather than every engine on the node.
+Each kind of location has one backend, which carries out intents and advertises which it supports. Adding a tier means adding a backend and having its owner emit KV events. When a move needs a source, the policy picks it; the wire action goes to the source (`kv.prefetch`/`kv.move`) or the destination (#2409). A shared store can also stay unindexed: policies can still migrate from it, and the hit shows up once the blocks land in an engine's CPU tier.
 
 ### Intents
 
