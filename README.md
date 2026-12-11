@@ -51,7 +51,7 @@ A KV location is a place where blocks live. Locations are data in EPP's data lay
 The KV index already tracks blocks per pod and tier from KV events. Locations add two things to it:
 
 1. **A location identity.** A policy can then name a location, as in "retain at engine-7's CPU tier".
-2. **Who can read it.** For an engine's own CPU offload that is only the engine. For shared tiers (step 3) it is every engine on the node or in the pool, taken from topology.
+2. **Who can read it.** For an engine's own CPU offload that is only the engine. For shared tiers it is every engine on the node or in the pool, taken from topology.
 
 A location carries five things:
 
@@ -62,7 +62,7 @@ KVLocation {
     kind     // engine-cpu, node-pool or store. Selects the executor's handler.
     tier     // medium from KV events (cpu, storage, ...). The scorer weights it.
     owner    // which secondary tier holds the blocks, from KV events. Empty for the engine's own CPU tier.
-    readers  // engines that can load blocks from it directly, with no transfer. Matters from step 3.
+    readers  // engines that can load blocks from it directly, with no transfer. Matters once there are shared tiers.
 }
 ```
 
@@ -144,7 +144,7 @@ The executor is the one plugin that turns intents into actions on locations. Exa
 
 The executor carries out each intent, within the budgets and only where the target location supports the action. It reports the outcome back to the data layer, so policies can tell whether their moves paid off.
 
-From step 2, the executor keeps engine leases short and renews them while the policy's retain is still in force. If the router or a signal is lost, the KV is then freed soon. Policies never see how the executor acts.
+The executor keeps engine leases short and renews them in the background while the policy's retain is still in force. If the router or a signal is lost, the KV is then freed soon. Policies never see how the executor acts.
 
 ```go
 // KVExecutor carries out intents. Illustrative.
@@ -169,7 +169,7 @@ The framework is EPP's existing data layer and plugin model, not a new engine. K
 
 | Part | In EPP | Exists today | New |
 | :---- | :---- | :---- | :---- |
-| KV location | Data layer: the KV index plus a location registry | The KV index's `PodEntry` (pod plus tier), from engine KV events | A location identity that policies can name. Readers for shared tiers (step 3). |
+| KV location | Data layer: the KV index plus a location registry | The KV index's `PodEntry` (pod plus tier), from engine KV events | A location identity that policies can name. Readers for shared tiers. |
 | Triggers | EPP hooks, data-layer sources and producers | `PreRequest`, response and endpoint hooks. Prefix match, session state and load producers. | Session lineage (llm-d-router #3912). Harness hints (llm-d-router #4210). The agent lifecycle stream (llm-d #3175). |
 | KV policy | A `KVPlacementPolicy` plugin type: Go, or rules in config run by a built-in rules plugin | Nothing | The plugin type and its trigger wiring |
 | KV executor | A `KVExecutor` plugin, exactly one, with a handler per kind of location | Nothing | Inline `kv_hints` in `PreRequest`, and a background path. The engine CPU handler comes first. llm-d #3047 node pools and stores come later. |
