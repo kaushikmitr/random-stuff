@@ -208,7 +208,7 @@ If a signal is lost, retain TTLs still expire, so nothing leaks.
 Policies and the executor agree on these guarantees. Queueing, scheduling, retries and replica coordination are left to implementations.
 
 1. **Residency is separate from readers.** A shared copy is resident once. It is credited to every engine that can read it, weighted by that location's tier.
-2. **Block identity depends on the location.** Each kind of location declares its identity domain: hash scheme, block size, model, tokenizer, LoRA and multimodal inputs. Blocks move only between compatible locations. A 64-bit engine hash is not a portable storage key.
+2. **Blocks move only between compatible engines.** A block hash means the same thing only among engines that share a model, a tokenizer, a hash scheme and a block size. The framework does not define that compatibility. The engines and tiers do. The executor does not migrate blocks to a location whose readers cannot use them. For the same reason, an engine's hash alone is not a key for a shared store.
 3. **A migrate is complete only when the destination confirms it.** Confirmation is a KV event or the location's completion report. Acceptance is never reported as completion.
 4. **Retention is a lease, and removal is explicit.** `retain` is a priority plus a TTL that lapses unless renewed. `demote` lowers the priority and removes nothing. `release` removes. Clearing a lease, as `cpu.release` does, is not removal. Release never interrupts an active read.
 5. **Ordering is the executor's.** The executor decides the order in which pending intents run. Session-scoped revisions, from llm-d #3175 where available, stop a stale trigger from overriding newer state.
