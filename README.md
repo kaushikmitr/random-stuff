@@ -6,7 +6,7 @@ Kaushik Mitra · Dec 9, 2026
 ## Summary
 
 - **Premise:** Agent sessions come back predictably, but llm-d acts on KV only when a request arrives: nothing moves, keeps or drops a session's KV ahead of its next turn, and different workloads want different policies for doing so.
-- **Proposal:** A policy framework in EPP: KV locations in the data layer, pluggable policies that decide what should happen to KV and emit it as intents (migrate, retain, demote, release), one executor that executes those intents within budgets, and one backend for each type of location, such as engine CPU offload or node pools.
+- **Proposal:** A policy framework in EPP: KV locations in the data layer, pluggable policies that decide what should happen to KV and emit it as intents (migrate, retain, demote, release), and one executor that executes those intents within budgets, with a handler for each type of location it is configured for, such as engine CPU offload or node pools.
 
 Build a framework in EPP for programmable KV placement and lifecycle management. Deployments plug in their own policies for what KV to move, retain, demote or release, and when, without the framework prescribing an algorithm, optimization objective or workload assumption.
 
@@ -14,7 +14,7 @@ The framework separates three concerns, and reuses EPP's existing data layer and
 
 - **Policy plugins** decide what should happen, including intent ordering and precedence, and emit intents.
 - **The executor** executes those intents safely, enforcing budgets, managing operation lifecycles and reporting outcomes. Queueing, scheduling, retries and concurrency control are executor implementation choices.
-- **Backend plugins**, one per kind of KV location, translate intents into operations on that location: an engine's CPU offload, a node's shared pool, or a fleet-wide store.
+- **Location handlers** inside the executor, one per kind of KV location, translate intents into operations on that location: an engine's CPU offload, a node's shared pool, or a fleet-wide store.
 
 Policies can be rules in config, run by a built-in rules plugin, or custom Go. A deployment can mix the two, with at most one policy per kind: for example, retention as rules and placement in Go.
 
@@ -34,13 +34,13 @@ It is also where the [Agent Substrate x llm-d co-design](https://docs.google.com
 
 ## The framework
 
-![KV placement framework: policies decide, the executor acts, backends reach the locations](kv-placement-framework.png)
+![KV placement framework: policies decide, the executor acts on the locations](kv-placement-framework.png)
 
 The configured policies share one data layer. The executor is the only part that reaches a KV location, so a badly behaved policy can spend its budget but can't hoard memory or flood the network. Placement and retention actions manage secondary tiers (engine CPU offload, node pools, shared stores); GPU HBM remains engine-managed and is observed read-only via KV events for routing.
 
 ### KV locations
 
-A KV location is a place where blocks live. Locations are data in EPP's data layer, not a plugin; the three plugin types below (policies, backends and the executor) act on them. The KV index already tracks blocks per pod and tier from KV events. Locations add two things to it:
+A KV location is a place where blocks live. Locations are data in EPP's data layer, not a plugin; the two plugin types below (policies and the executor) act on them. The KV index already tracks blocks per pod and tier from KV events. Locations add two things to it:
 
 1. **A location identity,** so a policy can name a location ("retain at engine-7's CPU tier").
 2. **Who can read it.** For an engine's own CPU offload that is just the engine; for shared tiers (step 3) it is every engine on the node or in the pool, from topology.
@@ -49,16 +49,16 @@ A KV location is a place where blocks live. Locations are data in EPP's data lay
 // KVLocation is one place KV blocks can live. Illustrative.
 type KVLocation struct {
     ID         LocationID   // stable identity, e.g. "engine-7/cpu" or "node-a/pool"
-    Kind       LocationKind // engine-cpu, node-pool or store; selects the backend
+    Kind       LocationKind // engine-cpu, node-pool or store; selects the executor's handler
     Tier       Tier         // from KV events (cpu, storage, ...); the scorer weights it
     Readers    []EndpointID // engines that can read it; only the owner for engine CPU
     Generation uint64       // the instance behind it; residency is cleared when it changes
 }
 ```
 
-`KVLocation` does not replace the KV index's `PodEntry`. Each index entry keeps its per-block fields (`Speculative`, KV cache group); its pod plus tier (`PodIdentifier`, `DeviceTier`) map to one `KVLocation`, which holds the per-location fields. `ID` and `Tier` name what the index already has; `Readers` and `Generation` are new. The two connect by key: a location registry maps each entry's pod plus tier to its `KVLocation`, so scoring and policies go from a block's entries to their locations, readers and backends. A shared tier's events have no pod, so its entries carry the location's ID in place of a pod (`node-a/pool`), and the registry expands that one entry to all its readers. Which blocks a location holds stays in the KV index. Tier weights stay a scorer parameter.
+`KVLocation` does not replace the KV index's `PodEntry`. Each index entry keeps its per-block fields (`Speculative`, KV cache group); its pod plus tier (`PodIdentifier`, `DeviceTier`) map to one `KVLocation`, which holds the per-location fields. `ID` and `Tier` name what the index already has; `Readers` and `Generation` are new. The two connect by key: a location registry maps each entry's pod plus tier to its `KVLocation`, so scoring and policies go from a block's entries to their locations and readers. A shared tier's events have no pod, so its entries carry the location's ID in place of a pod (`node-a/pool`), and the registry expands that one entry to all its readers. Which blocks a location holds stays in the KV index. Tier weights stay a scorer parameter.
 
-A location's `Kind` picks the backend plugin that acts on it: every `engine-cpu` location, whichever engine, goes through the same engine backend. The backend advertises which actions it supports. Adding a tier means adding a backend and having its owner emit KV events. When a move needs a source, the policy picks it; the wire action goes to the source (`kv.prefetch`/`kv.move`) or the destination (#2409). A shared store can also stay unindexed: policies can still migrate from it, and the hit shows up once the blocks land in an engine's CPU tier.
+A location's `Kind` picks the executor's handler for it: every `engine-cpu` location, whichever engine, goes through the same handler. Adding a tier means adding a handler to the executor and having its owner emit KV events. When a move needs a source, the policy picks it; the wire action goes to the source (`kv.prefetch`/`kv.move`) or the destination (#2409). A shared store can also stay unindexed: policies can still migrate from it, and the hit shows up once the blocks land in an engine's CPU tier.
 
 ### KV policies
 
@@ -86,7 +86,7 @@ type Intent struct {
 
 #### Intents
 
-Policies express outcomes; backends choose the operations.
+Policies express outcomes; the executor chooses the operations.
 
 | Intent | Meaning |
 | :---- | :---- |
@@ -95,29 +95,13 @@ Policies express outcomes; backends choose the operations.
 | `release` | Remove KV from a location |
 | `migrate` (copy) | Establish residency at another location, keeping the source |
 | `migrate` (move) | Establish residency at another location, then release the source |
-| `cancel` | Withdraw a pending intent; an operation already running is stopped where the backend supports cancellation |
+| `cancel` | Withdraw a pending intent; an operation already running is stopped where the location supports cancellation |
 
 `migrate` works across pods and nodes, and between tiers (staging from a shared store into an engine's CPU tier, or flushing a CPU tier to a store). A `migrate` may carry an initial `retain` at the destination so prefetched blocks survive until the next turn. Request-time fetch is not a policy intent: it stays with routing (the existing `p2p-source-producer`), and the executor only carries it inline.
 
-### KV location backend
-
-A KV location backend is a plugin that knows how to act on one `Kind` of location, such as engine CPU offload or #3047 node pools. One backend serves every location of its kind: every `engine-cpu` location, whichever engine, goes through the same engine backend. It advertises which actions it supports, translates an intent into that location's native actions (for engine CPU on vLLM, `retain` becomes `cpu.retain` and `release` becomes `cpu.invalidate`), and reports how each operation ends. Only the executor calls it.
-
-```go
-// KVLocationBackend acts on one kind of location. Illustrative.
-type KVLocationBackend interface {
-    Kind() LocationKind
-    Supports() []Action
-    Encode(intent Intent) []EnvelopeAction                    // inline: actions to attach to a request
-    Execute(ctx context.Context, intent Intent) (OpID, error) // background
-    Poll(ctx context.Context, op OpID) Outcome
-    Cancel(ctx context.Context, op OpID) error
-}
-```
-
 ### KV executor
 
-The executor is the one plugin that turns intents into actions on locations. Exactly one is configured, chosen by the operator. For each intent it checks the target location's backend supports the action, applies budgets and revisions, calls the backend, renews leases, and reports outcomes back to the data layer. It also owns the periodic tick (`tickInterval`): on each tick it renews leases, re-checks budgets, and runs any policy that asked to be triggered periodically, for example to rebalance. Policies never see it; backends only see the executor.
+The executor is the one plugin that turns intents into actions on locations. Exactly one is configured, chosen by the operator. For each intent it checks the target location supports the action, applies budgets and revisions, acts on the location, renews leases, and reports outcomes back to the data layer. It also owns the periodic tick (`tickInterval`): on each tick it renews leases, re-checks budgets, and runs any policy that asked to be triggered periodically, for example to rebalance. Policies never see how it acts.
 
 ```go
 // KVExecutor carries out intents. Illustrative.
@@ -129,22 +113,23 @@ type KVExecutor interface {
 }
 ```
 
+The executor's config lists the kinds of location it handles. Each kind is a handler inside the executor, behind an internal interface (which actions it supports, encoding an intent as envelope actions, executing, polling and cancelling). For engine CPU on vLLM, `retain` becomes `cpu.retain` and `release` becomes `cpu.invalidate`. Adding node pools or stores later means adding a handler, not a new plugin type.
+
 It executes intents in two ways:
 
-* **Inline, on a live request.** When the intent targets the engine a request is already going to, the executor asks the backend to encode it as KV hint envelope actions (for example `retain` as `cpu.retain`, `release` as `cpu.invalidate`) and attaches them to the request as `kv_hints` on the `vllm.Inference` gRPC API, in `PreRequest`, as llm-d-router #4303 does for `kv.fetch`. No extra network call; it works with vLLM today.
-* **In the background, with no request.** Everything else (prefetch and move, renewing an idle session's lease, lifecycle-driven release) goes on a queue. The executor's own loop, started with EPP like other background data sources, runs it within budgets through the backend: for engines, over the connector control RPC (vLLM #68331, plus a gRPC `Control` method); for #3047 node pools, over the pool daemon (new envelope support).
+* **Inline, on a live request.** When the intent targets the engine a request is already going to, the executor encodes it as KV hint envelope actions (for example `retain` as `cpu.retain`, `release` as `cpu.invalidate`) and attaches them to the request as `kv_hints` on the `vllm.Inference` gRPC API, in `PreRequest`, as llm-d-router #4303 does for `kv.fetch`. No extra network call; it works with vLLM today.
+* **In the background, with no request.** Everything else (prefetch and move, renewing an idle session's lease, lifecycle-driven release) goes on a queue. The executor's own loop, started with EPP like other background data sources, runs it within budgets: for engines, over the connector control RPC (vLLM #68331, plus a gRPC `Control` method); for #3047 node pools, over the pool daemon (new envelope support).
 
 ## Mapping onto EPP
 
-The framework is EPP's existing data layer and plugin model, not a new engine. KV locations and triggers are data-layer and hook changes; KV policies, location backends and the executor are new plugin types:
+The framework is EPP's existing data layer and plugin model, not a new engine. KV locations and triggers are data-layer and hook changes; KV policies and the executor are new plugin types:
 
 | Part | In EPP | Exists today | New |
 | :---- | :---- | :---- | :---- |
 | KV location | Data layer: the KV index plus a location registry | The KV index's `PodEntry` (pod plus tier), from engine KV events | A location identity policies can name; readers for shared tiers (step 3) |
 | Triggers | EPP hooks, data-layer sources and producers | `PreRequest`, response and endpoint hooks; prefix match, session state and load producers | Session lineage (llm-d-router #3912); harness hints (llm-d-router #4210); the agent lifecycle stream (llm-d #3175) |
 | KV policy | A `KVPlacementPolicy` plugin type: Go, or rules in config run by a built-in rules plugin | Nothing | The plugin type and its trigger wiring |
-| KV location backend | A `KVLocationBackend` plugin type, one per kind of location | Nothing | The engine CPU backend first; #3047 node pools and stores later |
-| KV executor | A `KVExecutor` plugin, exactly one | Nothing | Inline `kv_hints` in `PreRequest`, and a background loop |
+| KV executor | A `KVExecutor` plugin, exactly one, with a handler per kind of location | Nothing | Inline `kv_hints` in `PreRequest`, and a background loop; the engine CPU handler first, #3047 node pools and stores later |
 
 ## Rollout
 
@@ -152,11 +137,11 @@ The framework lands in three steps. The first is a thin slice through every laye
 
 | Step | What it adds | What it delivers | Depends on |
 | :---- | :---- | :---- | :---- |
-| 1. Retention on engine CPU, inline | The `KVPlacementPolicy`, `KVExecutor` and `KVLocationBackend` plugin types; engine CPU offload as the only kind of location, using the tiers today's index already tracks per pod; session retention rules; delivery inline as `kv_hints` on the request | A session's KV is kept while it is live, kept at lower priority when suspended, and released when it ends | Nothing new: `cpu.retain` and `cpu.invalidate` are merged in vLLM (#70151, #71189), and `kv_hints` ride on `vllm.Inference` gRPC |
+| 1. Retention on engine CPU, inline | The `KVPlacementPolicy` and `KVExecutor` plugin types; engine CPU offload as the only kind of location, using the tiers today's index already tracks per pod; session retention rules; delivery inline as `kv_hints` on the request | A session's KV is kept while it is live, kept at lower priority when suspended, and released when it ends | Nothing new: `cpu.retain` and `cpu.invalidate` are merged in vLLM (#70151, #71189), and `kv_hints` ride on `vllm.Inference` gRPC |
 | 2. Acting with no request in flight | The executor's background path; lease renewal; `migrate`; lifecycle triggers | Idle sessions keep their leases; KV is prefetched or moved ahead of a session's next turn | The connector control RPC (vLLM #68331, plus a gRPC `Control` method), #2409, real block hashes (vLLM #71018, merged; llm-d-router #4329), and the #3175 lifecycle stream |
 | 3. More kinds of location | #3047 node pools and shared stores, with readers and tier in the data layer | Moves and retention on shared tiers; as a side effect, routing credits a shared-tier hit to every reader | #3047 Phase 2 plus KV hint envelope support on its daemon; residency events or polling from stores |
 
-In step 1, with no out-of-band path, a lease cannot be renewed while a session sits idle: the policy sets a TTL on the session's last request long enough to cover the expected gap, and the lease lapses safely if the session does not return. Readers and tier metadata live in the data layer, not in backends, because scoring needs them even where nothing acts on a location; deployments that use approximate prefix producers need a shared store's events or polling for step 3.
+In step 1, with no out-of-band path, a lease cannot be renewed while a session sits idle: the policy sets a TTL on the session's last request long enough to cover the expected gap, and the lease lapses safely if the session does not return. Readers and tier metadata live in the data layer, not in the executor, because scoring needs them even where nothing acts on a location; deployments that use approximate prefix producers need a shared store's events or polling for step 3.
 
 ## How it works
 
@@ -172,16 +157,16 @@ In step 1, with no out-of-band path, a lease cannot be renewed while a session s
 If a signal is lost, retain TTLs still expire, so nothing leaks.
 
 * **Policies only emit intents.** They never call a tier directly, which is what makes it safe for anyone to write one.
-* **The executor runs inline and background paths.** Exactly one executor plugin is configured. Inline, on `PreRequest`, it performs budget accounting and attaches `kv_hints` to the outgoing request. Everything else it queues and returns at once, so it never adds latency to routing. Its background loop, started with EPP like other background data sources, drains the queue within budgets, executes operations through the backends, polls in-flight transfers, processes policy-issued cancellations, and maintains active leases according to their TTLs. It reports outcomes back to the data layer so policies can tell whether their moves paid off. The executor enforces execution budgets and operation-safety guarantees; scheduling, retries and concurrency control are implementation choices. Choosing an executor is an operator decision, not something a policy author ships.
-* **Backends make it tier-agnostic.** Each `KVLocationBackend` implements `migrate` / `poll` / `cancel` / `retain` / `renew` / `demote` / `release`, and advertises which it supports, for one kind of location. The first is the vLLM engine backend, over the connector control RPC on gRPC; then #3047's node pool, over the pool daemon; other stores can add their own.
+* **The executor runs inline and background paths.** Exactly one executor plugin is configured. Inline, on `PreRequest`, it performs budget accounting and attaches `kv_hints` to the outgoing request. Everything else it queues and returns at once, so it never adds latency to routing. Its background loop, started with EPP like other background data sources, drains the queue within budgets, acts on locations through its handlers, polls in-flight transfers, processes policy-issued cancellations, and maintains active leases according to their TTLs. It reports outcomes back to the data layer so policies can tell whether their moves paid off. The executor enforces execution budgets and operation-safety guarantees; scheduling, retries and concurrency control are implementation choices. Choosing an executor is an operator decision, not something a policy author ships.
+* **Handlers make it tier-agnostic.** The executor has one handler per kind of location, which advertises the actions it supports. The first is engine CPU, over `kv_hints` and the connector control RPC on gRPC; then #3047's node pool, over the pool daemon; other stores can add their own.
 
 ## Framework contracts
 
-Policies, executors and backends agree on these guarantees; queueing, scheduling, retries and replica coordination are left to implementations.
+Policies and the executor agree on these guarantees; queueing, scheduling, retries and replica coordination are left to implementations.
 
 1. **Residency is separate from readers.** A shared copy is resident once and credited to every engine that can read it, weighted by that location's tier.
-2. **Block identity depends on the location.** Each backend declares its identity domain (hash scheme, block size, model, tokenizer, LoRA, multimodal inputs), and blocks move only between compatible locations; a 64-bit engine hash is not a portable storage key.
-3. **A move releases its source only after the destination is confirmed,** by a KV event or the backend's completion report. Acceptance is never reported as completion.
+2. **Block identity depends on the location.** Each kind of location declares its identity domain (hash scheme, block size, model, tokenizer, LoRA, multimodal inputs), and blocks move only between compatible locations; a 64-bit engine hash is not a portable storage key.
+3. **A move releases its source only after the destination is confirmed,** by a KV event or the location's completion report. Acceptance is never reported as completion.
 4. **Retention is a lease, and removal is explicit.** `retain` is a priority plus TTL that lapses unless renewed; `demote` lowers priority without removing anything; `release` removes, and clearing a lease (such as `cpu.release`) is not removal. Release never interrupts an active read.
 5. **Ordering is explicit.** A policy orders its own intents, the operator sets precedence across policy kinds, and session-scoped revisions (from #3175 where available) stop a stale trigger from overriding newer state.
 6. **A location has a stable identity and an instance generation.** When the instance behind it changes, its residency is cleared until the new instance reports, and operations against the old one are cancelled.
@@ -201,7 +186,7 @@ Go is the alternative for either kind: a custom algorithm implementing the same 
 
 ## Example config
 
-An illustrative EPP config, not a schema proposal or a recommended algorithm. Policies, the executor and location backends are EPP plugins; for simplicity it configures a single kind of location, each engine's own CPU offload; budgets are the executor's parameters, enforced per engine.
+An illustrative EPP config, not a schema proposal or a recommended algorithm. Policies and the executor are EPP plugins; for simplicity it configures a single kind of location, each engine's own CPU offload; budgets are the executor's parameters, enforced per engine.
 
 ```yaml
 plugins:
@@ -236,21 +221,16 @@ plugins:
             retainOnTarget: { priority: 70, ttl: 2m }
             if: transferTime() < recomputeTime()
 
-  # Executor: inline kv_hints and background intents, within the budget
+  # Executor: inline kv_hints and background intents, within budgets
   - type: kv-executor
     parameters:
       tickInterval: 1s
-      backend: engine-cpu                # pluginRef to the backend below
-      budget:                            # enforced per engine
-        retainedBytes: 16Gi
-        concurrentMoves: 4
-
-  # Location backend (a KVLocationBackend): each engine's CPU offload, used only by the executor
-  - name: engine-cpu
-    type: kv-engine-cpu-backend
-    parameters:
-      engine: vllm                       # or sglang; the backend maps intents to that engine's actions
-      transport: grpc                    # inline kv_hints + the engine's control RPC
+      locations:                         # kinds of location it handles
+        engine-cpu:
+          engine: vllm                   # or sglang
+          budget:                        # enforced per engine
+            retainedBytes: 16Gi
+            concurrentMoves: 4
 ```
 
 Session-event rules work from day one with the existing producers and the lifecycle stream; block-type matching and `predictedTarget()` follow as producer metadata and scorer-backed prediction mature.
@@ -262,7 +242,7 @@ The first two reference policies are one of each: session retention (retain whil
 1. **Retain is a preference, not a hard pin.** Every retain sets a priority and a TTL under a lease; `demote` lowers stickiness. Under memory pressure the tier can still evict, so no policy can starve engines of memory.
 2. **Rules first, Go for custom algorithms.** The built-in functions rules call (target prediction, transfer versus recompute) grow from what real placement rules need.
 3. **Budgets are per location instance, set by the operator.** Bandwidth, retained bytes and concurrent moves are defaulted per kind of location and enforced per instance. Budgets are execution limits, not policy objectives; policies never see or change them.
-4. **Capabilities are advertised, not assumed.** A backend may support retention but not migration, or copy but not move. The executor validates every intent against the target's capabilities.
+4. **Capabilities are advertised, not assumed.** A kind of location may support retention but not migration, or copy but not move. The executor validates every intent against the target's capabilities.
 5. **Every shipped policy comes with a benchmark.** It replays agent traces through `inference-perf` and compares against pull-on-request. A policy ships only if it beats that baseline.
 
 ## Alternatives considered
@@ -277,9 +257,9 @@ The first two reference policies are one of each: session retention (retain whil
 
 Proposed sizing, to be confirmed with owners:
 
-- **Short term (2-3 weeks):** step 1. The three plugin types, the engine CPU backend and session retention rules, inline on gRPC. Align with Agent Substrate on lifecycle signals and header naming.
+- **Short term (2-3 weeks):** step 1. The two plugin types, the engine CPU handler and session retention rules, inline on gRPC. Align with Agent Substrate on lifecycle signals and header naming.
 - **Mid term (4-6 weeks):** step 2. The executor's background path and lease renewal once the connector control RPC has a gRPC method; then `migrate` once #2409 and #4329 land.
-- **Long term (a quarter):** step 3. A #3047 node-pool backend and shared stores; placement policies benchmarked against pull-on-request.
+- **Long term (a quarter):** step 3. #3047 node-pool and shared-store handlers; placement policies benchmarked against pull-on-request.
 
 ## Non-goals
 
