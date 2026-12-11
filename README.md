@@ -142,13 +142,7 @@ Go is the alternative for either kind. A custom algorithm implements the same pl
 
 The executor is the one plugin that turns intents into actions on locations. Exactly one is configured. The operator chooses it. A policy author does not ship one.
 
-For each intent the executor does five things:
-
-1. It checks that the target location supports the action.
-2. It applies budgets and revisions.
-3. It acts on the location.
-4. It renews leases.
-5. It reports the outcome back to the data layer. Policies can then tell whether their moves paid off.
+The executor carries out each intent, within the budgets and only where the target location supports the action. It reports the outcome back to the data layer, so policies can tell whether their moves paid off.
 
 The executor's background loop runs on its own timer. On that timer it renews leases and polls transfers in flight. Policies never see how the executor acts.
 
