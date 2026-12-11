@@ -84,8 +84,6 @@ Supporting a new kind of location takes two things. The executor gets a handler 
 
 When a move needs a source, the policy picks it. The wire action goes to the source (`kv.prefetch` or `kv.move`) or to the destination (llm-d-router #2409).
 
-A shared store can also stay unindexed. Policies can still migrate from it. The hit shows up once the blocks land in an engine's CPU tier.
-
 ### KV policies
 
 A KV policy is a plugin that decides what should happen to KV, and when. It reads what the data layer knows: KV locations, prefix matches, session state and load. It runs when a trigger fires. A trigger is an EPP hook, a lifecycle signal, or the executor's periodic tick. The policy returns intents. It never calls a location itself, which is what makes it safe for anyone to write one.
