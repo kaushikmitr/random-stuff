@@ -17,8 +17,6 @@ The framework separates two concerns, and reuses EPP's existing data layer and p
 
 Policies can be rules in config, run by a built-in rules plugin, or custom Go. A deployment can mix the two, with at most one policy per kind: for example, retention as rules and placement in Go.
 
-It lands in three steps: session retention on engine CPU offload through every layer, then actions with no request in flight, then more kinds of location (see Rollout).
-
 This doc defines the framework's contracts, not a placement algorithm. The policies and config below show how a policy can use the framework; they are not requirements on every policy.
 
 The framework works the same for GPU and TPU serving: policies, intents and the executor know nothing about the accelerator, and only the executor's location handlers talk to the engine. The engine-side work for TPU (its KV offloading and the KV hint actions on TPU, with TPU Sync as the data path) is in progress.
