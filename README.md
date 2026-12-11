@@ -4,7 +4,7 @@ Kaushik Mitra · Dec 9, 2026
 
 ## Summary
 
-Agent sessions come back predictably. Yet llm-d acts on KV only when a request arrives. Nothing moves, keeps or drops a session's KV ahead of its next turn. Different workloads also want different policies for doing so.
+Agent sessions come back predictably. Yet llm-d acts on KV only when a request arrives. Nothing moves, keeps or drops a session's KV ahead of its next turn.
 
 We propose a framework in EPP for programmable KV placement and lifecycle management. A deployment plugs in its own policies for what KV to move, retain, demote or release, and when. The framework does not prescribe an algorithm, an optimization objective or a workload assumption.
 
