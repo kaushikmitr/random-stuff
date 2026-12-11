@@ -226,11 +226,13 @@ plugins:
   - type: kv-retention-rules
     parameters:
       rules:
-        - on: session-idle
+        - on: { header: x-llm-d-session-id }       # every request of a session (llm-d-router #4210)
           retain: { priority: 80, ttl: 5m }
-        - on: session-suspended          # lifecycle stream
-          retain: { priority: 40, ttl: 30m }   # demote: lower retain priority
-        - on: session-final              # x-llm-d-session-final, or deleted/crashed
+        - on: { lifecycle: suspended }             # lifecycle state (llm-d #3175)
+          retain: { priority: 40, ttl: 30m }       # demote: lower retain priority
+        - on: { header: x-llm-d-session-final }    # sent true on the last turn (llm-d-router #4210)
+          release: {}
+        - on: { lifecycle: [deleted, crashed] }    # terminal lifecycle states (llm-d #3175)
           release: {}
 
   # Placement rules
@@ -245,7 +247,7 @@ plugins:
             minPrefixTokens: 4096
             retainOnTarget: { priority: 70, ttl: 2m }
             if: transferTime() < 0.5 * recomputeTime()
-        - on: session-resuming           # lifecycle stream or speculative-prefill hint
+        - on: { lifecycle: resuming }    # lifecycle state (llm-d #3175)
           migrate:
             blocks: session-delta
             from: cheapestReadableSource()
@@ -264,7 +266,7 @@ plugins:
             concurrentMoves: 4
 ```
 
-Session-event rules work from day one with the existing producers and the lifecycle stream. Block-type matching and `predictedTarget()` follow as producer metadata and scorer-backed prediction mature.
+The triggers use fields that other proposals already define: the request headers from llm-d-router #4210 and the lifecycle states from llm-d #3175. The header rules work in step 1, since they act on a live request. The lifecycle rules have no request to ride on, so they start in step 2. Block-type matching and `predictedTarget()` follow as producer metadata and scorer-backed prediction mature.
 
 The first two reference policies are one of each kind:
 
