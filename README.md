@@ -126,10 +126,10 @@ By default both kinds are rules in config, run by the built-in rules plugin.
 | Retention rules | What to keep, demote or release, and for how long | By session state. Idle: retain with a TTL. Suspended: lower the retain priority on engine CPU, or `demote` on secondary tiers. Deleted: release. This can extend to block metadata when producers provide it, such as system prompts at high priority and scratchpads demoted. |
 | Placement rules | Where to copy blocks, and whether a copy pays | On resuming: migrate the session's missing blocks to the pod it will run on, if transfer beats recompute within budget. |
 
-Placement rules call built-in functions for the parts that need computation:
+Placement rules use named options for the parts that need computation. The rules plugin implements each option. A rule in config only picks one by name:
 
 - **Predicting where a session's next turn will run.** This uses EPP's scoring state.
-- **Choosing the source.** `cheapestReadableSource()` picks the readable location in the cheapest tier, using the benchmarked transfer-time parameters.
+- **Choosing the source.** `cheapest-readable` picks the readable location in the cheapest tier, using the benchmarked transfer-time parameters.
 - **Comparing transfer time with recompute time.**
 
 The thresholds are rule parameters. Within this reference rules plugin, more specific rules take precedence, and `release` supersedes `retain` and `demote` when they conflict. These are example policy semantics, not ordering requirements for the whole framework. The rules plugin is one implementation, not a required policy model.
@@ -242,10 +242,10 @@ plugins:
         - on: { lifecycle: resuming }    # lifecycle state (llm-d #3175)
           migrate:
             blocks: session-delta        # only blocks missing at the destination
-            from: cheapestReadableSource()
-            to: predictedTarget()
+            from: cheapest-readable
+            to: predicted-target
             retainOnTarget: { priority: 70, ttl: 2m }
-            if: transferTime() < recomputeTime()
+            when: transfer-beats-recompute
 
   # Executor: inline kv_hints and background intents, within budgets
   - type: kv-executor
@@ -258,7 +258,7 @@ plugins:
             concurrentTransfers: 4
 ```
 
-The triggers use fields that other proposals already define: the request headers from llm-d-router #4210 and the lifecycle states from llm-d #3175. The header rules work in step 1, since they act on a live request. The lifecycle rules have no request to ride on, so they start in step 2. Block-type matching and `predictedTarget()` follow as producer metadata and scorer-backed prediction mature.
+The triggers use fields that other proposals already define: the request headers from llm-d-router #4210 and the lifecycle states from llm-d #3175. The header rules work in step 1, since they act on a live request. The lifecycle rules have no request to ride on, so they start in step 2. Block-type matching and the `predicted-target` option follow as producer metadata and scorer-backed prediction mature.
 
 The first two reference policies are one of each kind:
 
@@ -270,7 +270,7 @@ Together they exercise every layer and give a baseline against pull-on-request. 
 ## Design choices
 
 1. **Retain is a preference, not a hard pin.** Every retain sets a priority and a TTL under a lease. `demote` lowers that priority. Under memory pressure the tier can still evict, so no policy can starve engines of memory.
-2. **Rules first, Go for custom algorithms.** The built-in functions that rules call, such as target prediction and transfer against recompute, grow from what real placement rules need.
+2. **Rules first, Go for custom algorithms.** The named options that rules use, such as target prediction and transfer against recompute, grow from what real placement rules need. Rules contain no expressions. Logic that a named option cannot express belongs in Go.
 3. **Budgets are per location instance, set by the operator.** Bandwidth, retained bytes and concurrent transfers have a default per kind of location and are enforced per instance. Budgets are execution limits, not policy objectives. Policies never see or change them.
 4. **Capabilities are advertised, not assumed.** A kind of location may support retention but not migration. The executor validates every intent against the target's capabilities.
 5. **Every shipped policy comes with a benchmark.** It replays agent traces through `inference-perf` and compares against pull-on-request. A policy ships only if it beats that baseline.
