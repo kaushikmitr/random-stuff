@@ -80,7 +80,7 @@ The two connect by key. A location registry maps each entry's pod plus tier to i
 
 ### KV policies
 
-A KV policy is a plugin that decides what should happen to KV, and when. It reads what the data layer knows: KV locations, prefix matches, session state and load. It runs when a trigger fires. A trigger is an EPP hook, a lifecycle signal, or the executor's periodic tick. The policy returns intents. It never calls a location itself, which is what makes it safe for anyone to write one.
+A KV policy is a plugin that decides what should happen to KV, and when. It reads what the data layer knows: KV locations, prefix matches, session state and load. It runs when a trigger fires. A trigger is an EPP hook or a lifecycle signal. The policy returns intents. It never calls a location itself, which is what makes it safe for anyone to write one.
 
 ```go
 // KVPlacementPolicy decides what should happen to KV. Illustrative.
@@ -150,7 +150,7 @@ For each intent the executor does five things:
 4. It renews leases.
 5. It reports the outcome back to the data layer. Policies can then tell whether their moves paid off.
 
-The executor also owns the periodic tick (`tickInterval`). On each tick it renews leases and checks budgets again. It also runs any policy that asked to be triggered periodically, for example to rebalance. Policies never see how the executor acts.
+The executor's background loop runs on its own timer. On that timer it renews leases and polls transfers in flight. Policies never see how the executor acts.
 
 ```go
 // KVExecutor carries out intents. Illustrative.
@@ -201,7 +201,6 @@ Triggers come from EPP hooks and from agents.
 - **`PreRequest` fires after routing.** One use is when a session's turn lands away from its blocks.
 - **The end of a response marks a session going idle or ending.**
 - **Endpoint watch events mark scale-up.** That is a chance to warm a new replica.
-- **The executor's periodic tick covers rebalancing.**
 - **Agents can send hints.** A harness often knows what comes next before the router does.
 
 Agent hints arrive in two ways:
@@ -270,7 +269,6 @@ plugins:
   # Executor: inline kv_hints and background intents, within budgets
   - type: kv-executor
     parameters:
-      tickInterval: 1s
       locations:                         # kinds of location it handles
         engine-cpu:
           engine: vllm                   # or sglang
