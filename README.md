@@ -132,7 +132,7 @@ Placement rules use named options for the parts that need computation. The rules
 - **Choosing the source.** `cheapest-readable` picks the readable location in the cheapest tier, using the benchmarked transfer-time parameters.
 - **Comparing transfer time with recompute time.**
 
-The thresholds are rule parameters. Within this reference rules plugin, more specific rules take precedence, and `release` supersedes `retain` and `demote` when they conflict. These are example policy semantics, not ordering requirements for the whole framework. The rules plugin is one implementation, not a required policy model.
+Rules contain no expressions. Logic that a named option cannot express belongs in Go. Within this reference rules plugin, more specific rules take precedence, and `release` supersedes `retain` and `demote` when they conflict. These are example policy semantics, not ordering requirements for the whole framework. The rules plugin is one implementation, not a required policy model.
 
 Go is the alternative for either kind. A custom algorithm implements the same plugin type. It suits logic that rules cannot express, including learned predictors. Each kind has at most one policy, rules or Go, so two policies of the same kind never make conflicting decisions.
 
@@ -141,6 +141,8 @@ Go is the alternative for either kind. A custom algorithm implements the same pl
 The executor is the one plugin that turns intents into actions on locations. Exactly one is configured. The operator chooses it. A policy author does not ship one.
 
 The executor carries out each intent, within the budgets and only where the target location supports the action. It reports the outcome back to the data layer, so policies can tell whether their decisions paid off.
+
+Budgets cover bandwidth, retained bytes and concurrent transfers. The operator sets them for each location. They are execution limits, not policy objectives, and policies never see or change them.
 
 The executor keeps engine leases short and renews them in the background while the policy's retain is still in force. If EPP crashes, the renewals stop and the engine frees the KV soon after. Policies never see how the executor acts.
 
@@ -210,7 +212,7 @@ Policies and the executor agree on these guarantees. Queueing, scheduling, retri
 1. **Residency is separate from readers.** A shared copy is resident once. It is credited to every engine that can read it, weighted by that location's tier.
 2. **Blocks move only between compatible engines.** A block hash means the same thing only among engines that share a model, a tokenizer, a hash scheme and a block size. The framework does not define that compatibility. The engines and tiers do. The executor does not migrate blocks to a location whose readers cannot use them. For the same reason, an engine's hash alone is not a key for a shared store.
 3. **A migrate is complete only when the destination confirms it.** Confirmation is a KV event or the location's completion report. Acceptance is never reported as completion.
-4. **Retention is a lease, and removal is explicit.** `retain` is a priority plus a TTL that lapses unless renewed. `demote` lowers the priority and removes nothing. `release` removes. Clearing a lease, as `cpu.release` does, is not removal. Release never interrupts an active read.
+4. **Retention is a lease, and removal is explicit.** `retain` is a priority plus a TTL that lapses unless renewed. `demote` lowers the priority and removes nothing. `release` removes. Clearing a lease, as `cpu.release` does, is not removal. Release never interrupts an active read. A retain is a preference, not a hard pin. Under memory pressure the tier can still evict, so no policy can starve engines of memory.
 5. **Ordering is the executor's.** The executor decides the order in which pending intents run. Session-scoped revisions, from llm-d #3175 where available, stop a stale trigger from overriding newer state.
 6. **A location has a stable identity, and it reports when its contents are gone.** An engine restart is one case. The location's residency is then cleared, and operations against it are cancelled.
 7. **Intents are declarative and safe to repeat.** A policy states an outcome. Emitting the same intent again has no further effect. The executor removes duplicates, orders pending intents and drops superseded ones.
@@ -265,15 +267,7 @@ The first two reference policies are one of each kind:
 - **Session retention.** Retain while idle, lower the priority or demote on suspend, and release on delete.
 - **Placement.** On a resuming signal, migrate a session's missing blocks to the pod it will run on.
 
-Together they exercise every layer and give a baseline against pull-on-request. Placement pays off when it acts before a turn arrives, which is what the resuming signal allows. A turn that is routed away from its blocks needs no placement rule. Request-time fetch serves it and lands the blocks on the new pod.
-
-## Design choices
-
-1. **Retain is a preference, not a hard pin.** Every retain sets a priority and a TTL under a lease. `demote` lowers that priority. Under memory pressure the tier can still evict, so no policy can starve engines of memory.
-2. **Rules first, Go for custom algorithms.** The named options that rules use, such as target prediction and transfer against recompute, grow from what real placement rules need. Rules contain no expressions. Logic that a named option cannot express belongs in Go.
-3. **Budgets are per location instance, set by the operator.** Bandwidth, retained bytes and concurrent transfers have a default per kind of location and are enforced per instance. Budgets are execution limits, not policy objectives. Policies never see or change them.
-4. **Capabilities are advertised, not assumed.** A kind of location may support retention but not migration. The executor validates every intent against the target's capabilities.
-5. **Every shipped policy comes with a benchmark.** It replays agent traces through `inference-perf` and compares against pull-on-request. A policy ships only if it beats that baseline.
+Together they exercise every layer and give a baseline against pull-on-request. Every shipped policy comes with a benchmark. It replays agent traces through `inference-perf`, and the policy ships only if it beats that baseline. Placement pays off when it acts before a turn arrives, which is what the resuming signal allows. A turn that is routed away from its blocks needs no placement rule. Request-time fetch serves it and lands the blocks on the new pod.
 
 ## Alternatives considered
 
