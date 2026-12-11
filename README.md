@@ -10,7 +10,7 @@ We propose a framework in EPP for programmable KV placement and lifecycle manage
 
 The framework separates two concerns. Both reuse EPP's existing data layer and plugin model.
 
-- **Policy plugins decide what should happen.** They read KV locations and session state from the data layer. They emit intents: retain, demote, release, migrate, cancel. They also set the order and precedence of those intents.
+- **Policy plugins decide what should happen.** They read KV locations and session state from the data layer. They emit intents: retain, demote, release, migrate, cancel. They also order their own intents.
 - **One executor carries out the intents safely.** It enforces budgets, manages each operation's lifecycle and reports outcomes. Queueing, scheduling, retries and concurrency control are its implementation choices.
 
 A policy can be rules in config, run by a built-in rules plugin, or custom Go. A deployment can mix the two, with at most one policy per kind. For example, retention can be rules and placement can be Go.
