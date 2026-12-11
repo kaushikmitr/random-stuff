@@ -144,14 +144,14 @@ The executor is the one plugin that turns intents into actions on locations. Exa
 
 The executor carries out each intent, within the budgets and only where the target location supports the action. It reports the outcome back to the data layer, so policies can tell whether their moves paid off.
 
-The executor's background loop runs on its own timer. On that timer it renews leases and polls transfers in flight. Policies never see how the executor acts.
+From step 2, the executor keeps engine leases short and renews them while the policy's retain is still in force. If the router or a signal is lost, the KV is then freed soon. Policies never see how the executor acts.
 
 ```go
 // KVExecutor carries out intents. Illustrative.
 type KVExecutor interface {
     // Inline: called in PreRequest. Returns kv_hints for the outgoing request.
     Attach(ctx context.Context, req *Request, intents []Intent) KVHints
-    // Background: queues intents and returns at once. Its own loop runs them.
+    // Background: accepts intents and returns at once. The executor runs them later, off the request path.
     Submit(intents []Intent)
 }
 ```
@@ -161,7 +161,7 @@ The executor's config lists the kinds of location it handles. Each kind is a han
 The executor carries out intents in two ways:
 
 * **Inline, on a live request.** This applies when the intent targets the engine a request is already going to. The executor encodes the intent as envelope actions and attaches them to the request as `kv_hints` on the `vllm.Inference` gRPC API. It does this in `PreRequest`, as llm-d-router #4303 does for `kv.fetch`. There is no extra network call, and it works with vLLM today.
-* **In the background, with no request.** Everything else goes on a queue: prefetch and move, renewing an idle session's lease, and release driven by a lifecycle signal. `Submit` returns at once, so the executor never adds latency to routing. Its own loop starts with EPP like other background data sources. The loop drains the queue within budgets, polls transfers in flight and processes cancellations. For engines it uses the connector control RPC (vLLM #68331, plus a gRPC `Control` method). For llm-d #3047 node pools it uses the pool daemon, which needs new envelope support.
+* **In the background, with no request.** Everything else goes on a queue: prefetch and move, renewing an idle session's lease, and release driven by a lifecycle signal. `Submit` returns at once, so the executor never adds latency to routing. The executor's background work starts with EPP, like other background data sources. It runs the pending intents within budgets, tracks transfers in flight and processes cancellations. For engines it uses the connector control RPC (vLLM #68331, plus a gRPC `Control` method). For llm-d #3047 node pools it uses the pool daemon, which needs new envelope support.
 
 ## Mapping onto EPP
 
@@ -172,7 +172,7 @@ The framework is EPP's existing data layer and plugin model, not a new engine. K
 | KV location | Data layer: the KV index plus a location registry | The KV index's `PodEntry` (pod plus tier), from engine KV events | A location identity that policies can name. Readers for shared tiers (step 3). |
 | Triggers | EPP hooks, data-layer sources and producers | `PreRequest`, response and endpoint hooks. Prefix match, session state and load producers. | Session lineage (llm-d-router #3912). Harness hints (llm-d-router #4210). The agent lifecycle stream (llm-d #3175). |
 | KV policy | A `KVPlacementPolicy` plugin type: Go, or rules in config run by a built-in rules plugin | Nothing | The plugin type and its trigger wiring |
-| KV executor | A `KVExecutor` plugin, exactly one, with a handler per kind of location | Nothing | Inline `kv_hints` in `PreRequest`, and a background loop. The engine CPU handler comes first. llm-d #3047 node pools and stores come later. |
+| KV executor | A `KVExecutor` plugin, exactly one, with a handler per kind of location | Nothing | Inline `kv_hints` in `PreRequest`, and a background path. The engine CPU handler comes first. llm-d #3047 node pools and stores come later. |
 
 ## Rollout
 
