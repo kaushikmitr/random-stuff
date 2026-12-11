@@ -22,6 +22,8 @@ It lands in three steps: session retention on engine CPU offload through every l
 
 This doc defines the framework's contracts, not a placement algorithm. The policies and config below show how a policy can use the framework; they are not requirements on every policy.
 
+The framework works the same for GPU and TPU serving: policies, intents and the executor know nothing about the accelerator, and only the executor's location handlers talk to the engine. The engine-side work for TPU (its KV offloading and the KV hint actions on TPU, with TPU Sync as the data path) is in progress.
+
 ## Context
 
 The mechanisms for acting on KV ahead of a request already exist. vLLM carries the KV hint envelope (#53423), handles `cpu.retain` and `cpu.release` / `cpu.invalidate` leases on its CPU offload tier (#70151, #71189), and forwards `kv.*` actions untouched through its secondary-tier adapter (#53624), where at least one vLLM secondary tier handles `kv.fetch` in the version vLLM CI pins today and implements the full `kv.*` set (`kv.evict_on_fetch`, `kv.prefetch`, `kv.move`, `kv.no_retain`, `kv.invalidate`) on its main branch. llm-d-router #2409 proposes P2P migration on vLLM's own offloading connector, and llm-d #3047 adds shared node pools as another place blocks can land.
@@ -267,7 +269,7 @@ Proposed sizing, to be confirmed with owners:
 - A particular placement or eviction algorithm, optimization objective, cost model or prediction model.
 - A universal KV block identity or storage format.
 - A guarantee that prefetched KV will be reused.
-- GPU HBM, for now. Allocation and eviction stay with the engine; advisory GPU hints (such as demoting KV during a long tool call, then prefetching it back with vLLM #70499) are a later extension.
+- Accelerator memory (GPU or TPU HBM), for now. Allocation and eviction stay with the engine; advisory hints (such as demoting KV during a long tool call, then prefetching it back with vLLM #70499) are a later extension.
 - Every operation on every kind of location.
 
 ## Sources
