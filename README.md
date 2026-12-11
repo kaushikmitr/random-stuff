@@ -76,7 +76,7 @@ A location does not replace the KV index's `PodEntry`. Nothing like it exists in
 - **`owner` comes from vLLM KV events.** llm-d already decodes it (llm-d-router #3910), but the index drops it today.
 - **`kind` and `readers` are new.**
 
-The two connect by key. A location registry maps each entry's pod plus tier to its location. Scoring and policies can then go from a block's entries to their locations and readers. A shared tier's events have no pod. Its entries carry the location's ID in place of a pod, for example `node-a/pool`, and the registry expands that one entry to all its readers. The KV index still records which blocks a location holds. Tier weights stay a scorer parameter.
+An index entry finds its location through its pod and tier. A location registry maps each pod plus tier to one location. Scoring and policies can then go from a block's entries to their locations and readers. A shared tier's events have no pod. Its entries carry the location's ID in place of a pod, for example `node-a/pool`, and the registry expands that one entry to all its readers. The KV index still records which blocks a location holds. Tier weights stay a scorer parameter.
 
 ### KV policies
 
