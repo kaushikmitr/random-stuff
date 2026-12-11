@@ -80,10 +80,6 @@ The two connect by key. A location registry maps each entry's pod plus tier to i
 
 The executor has one handler for each kind of location. A handler is the code that turns an intent into operations on that kind. A location's `kind` selects it. All `engine-cpu` locations share one handler, whatever pod they are on.
 
-Supporting a new kind of location takes two things. The executor gets a handler for it. The store behind it emits KV events, so the index knows what it holds.
-
-When a move needs a source, the policy picks it. The wire action goes to the source (`kv.prefetch` or `kv.move`) or to the destination (llm-d-router #2409).
-
 ### KV policies
 
 A KV policy is a plugin that decides what should happen to KV, and when. It reads what the data layer knows: KV locations, prefix matches, session state and load. It runs when a trigger fires. A trigger is an EPP hook, a lifecycle signal, or the executor's periodic tick. The policy returns intents. It never calls a location itself, which is what makes it safe for anyone to write one.
