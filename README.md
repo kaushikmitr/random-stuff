@@ -184,20 +184,13 @@ The framework lands in three steps. The first is a thin slice through every laye
 | 2. Acting with no request in flight | The executor's background path. Lease renewal. `migrate`. Lifecycle triggers. | Idle sessions keep their leases. KV is prefetched or moved ahead of a session's next turn. | The connector control RPC (vLLM #68331, plus a gRPC `Control` method). llm-d-router #2409. Real block hashes (vLLM #71018, merged, and llm-d-router #4329). The llm-d #3175 lifecycle stream. |
 | 3. More kinds of location | llm-d #3047 node pools and shared stores, with readers and tier in the data layer | Moves and retention on shared tiers. As a side effect, routing credits a shared-tier hit to every reader. | llm-d #3047 Phase 2, plus KV hint envelope support on its daemon. Residency events or polling from stores. |
 
-Step 1 has no out-of-band path, so a lease cannot be renewed while a session sits idle. The policy sets a TTL on the session's last request that is long enough to cover the expected gap. The lease lapses safely if the session does not return.
+Step 1 has no out-of-band path. A hint can only ride on a request, so every retain is attached at `PreRequest`, after EPP picks the pod and before it sends the request. A lease cannot be renewed while a session sits idle. The policy therefore attaches a retain to each request of a session, with a TTL long enough to cover the expected gap. The lease lapses safely if the session does not return.
 
 Readers and tier metadata live in the data layer, not in the executor. Scoring needs them even where nothing acts on a location. Deployments that use approximate prefix producers need a shared store's events or polling for step 3.
 
 ## Triggers
 
-Triggers come from EPP hooks and from agents.
-
-- **`PreRequest` fires after routing.** One use is when a session's turn lands away from its blocks.
-- **The end of a response marks a session going idle or ending.**
-- **Endpoint watch events mark scale-up.** That is a chance to warm a new replica.
-- **Agents can send hints.** A harness often knows what comes next before the router does.
-
-Agent hints arrive in two ways:
+Triggers come from EPP hooks and from agents. A harness often knows what comes next before the router does, so agents can send hints. They arrive in two ways:
 
 - **On the request, read by a producer.** They use the Agent Harness Protocol headers proposed in llm-d-router #4210: `x-llm-d-session-id`, `x-llm-d-parent-session-id`, `x-llm-d-session-final` and `x-llm-d-speculative-prefill`. A session key from an actor JWT also works.
 - **As an out-of-band stream, read by a background source.** It is keyed by the same session key.
