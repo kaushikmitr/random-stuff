@@ -23,9 +23,9 @@ The mechanisms for acting on KV ahead of a request already exist:
 
 - **vLLM accepts KV hints on a request.** The hints travel in the KV hint envelope, the `kv_hints` field that holds a list of actions (vLLM #53423).
 - **vLLM's CPU offload tier handles retention leases.** A lease is a priority plus a time to live. The actions are `cpu.retain`, `cpu.release` and `cpu.invalidate` (vLLM #70151, #71189).
-- **vLLM forwards `kv.*` actions to its secondary tiers untouched.** A secondary tier is a KV store that sits behind the engine's CPU offload. The adapter is vLLM #53624. At least one secondary tier handles `kv.fetch` in the version vLLM CI pins today. On its main branch it implements the full set: `kv.evict_on_fetch`, `kv.prefetch`, `kv.move`, `kv.no_retain` and `kv.invalidate`.
-- **P2P transfer exists, but only on a request.** vLLM's P2P secondary tier pulls blocks from a peer when a request that needs them arrives. In llm-d, the router's `p2p-source-producer` picks that peer and names it on the request.
-- **Out-of-band migration is proposed.** llm-d-router #2409 moves blocks between engines with no request in flight. It builds on that same P2P tier and on the connector control RPC.
+- **Blocks move between engines' CPU tiers, but only on a request.** vLLM's built-in P2P tier pulls blocks from a peer engine's CPU tier into the local one when a request that needs them arrives. In llm-d, the router's `p2p-source-producer` picks that peer and names it on the request.
+- **Out-of-band migration between engine CPU tiers is proposed.** llm-d-router #2409 copies blocks from one engine's CPU tier to another's with no request in flight. It builds on that same P2P tier and on the connector control RPC.
+- **`kv.*` actions are for custom tiers.** vLLM does not act on them itself. A secondary tier is a KV store that a deployment adds behind the engine's CPU offload. vLLM forwards `kv.*` actions to it untouched (vLLM #53624). At least one such tier handles `kv.fetch` in the version vLLM CI pins today. On its main branch it implements the full set: `kv.evict_on_fetch`, `kv.prefetch`, `kv.move`, `kv.no_retain` and `kv.invalidate`.
 - **Shared node pools are proposed.** llm-d #3047 adds them as another place blocks can land.
 
 The missing layer is the one that decides when to use those actions. It must say where policies run, what they see, and how their decisions reach a tier safely. Different workloads want different policies, so that layer has to let anyone plug in their own. That layer is this doc.
