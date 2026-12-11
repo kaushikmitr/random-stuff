@@ -6,7 +6,7 @@ Kaushik Mitra · Dec 9, 2026
 ## Summary
 
 - **Premise:** Agent sessions come back predictably, but llm-d acts on KV only when a request arrives: nothing moves, keeps or drops a session's KV ahead of its next turn, and different workloads want different policies for doing so.
-- **Proposal:** A policy framework in EPP: KV locations in the data layer, pluggable policies that decide what should happen to KV and emit it as intents (migrate, retain, demote, release), and one executor that executes those intents within budgets.
+- **Proposal:** A policy framework in EPP: KV locations in the data layer, pluggable policies that decide what should happen to KV and emit it as intents (retain, demote, release, migrate, cancel), and one executor that executes those intents within budgets.
 
 Build a framework in EPP for programmable KV placement and lifecycle management. Deployments plug in their own policies for what KV to move, retain, demote or release, and when, without the framework prescribing an algorithm, optimization objective or workload assumption.
 
@@ -31,13 +31,13 @@ What's missing is the layer that decides when to use those actions: where polici
 
 A side benefit of modelling locations: today the router credits a hit in a shared tier (a shared store, or a #3047 node pool) only to the pod that wrote it, because it tracks prefixes per pod. Knowing which engines can read each location fixes that too (llm-d-router #2586 tried node and pool identities for it and was closed unmerged).
 
-It is also where the [Agent Substrate x llm-d co-design](https://docs.google.com/document/d/1LoRJpnDmBof1hgrDYo0T_aYr9jYO7ubMhiL1Ybmd2Mg/edit?resourcekey=0-As34s4cNFZxGDH7UjYQAPg) ideas for KV would run in llm-d (demoting KV during long tool calls, warming it on resume, copying a parent prefix on forks), in line with that doc's principle that only the router directs KV placement.
+The framework is also where the [Agent Substrate x llm-d co-design](https://docs.google.com/document/d/1LoRJpnDmBof1hgrDYo0T_aYr9jYO7ubMhiL1Ybmd2Mg/edit?resourcekey=0-As34s4cNFZxGDH7UjYQAPg) ideas for KV would run in llm-d (demoting KV during long tool calls, warming it on resume, copying a parent prefix on forks), in line with that doc's principle that only the router directs KV placement.
 
 ## The framework
 
 ![KV placement framework: policies decide, the executor acts on the locations](kv-placement-framework.png)
 
-The configured policies share one data layer. The executor is the only part that reaches a KV location, so a badly behaved policy can spend its budget but can't hoard memory or flood the network. Placement and retention actions manage secondary tiers (engine CPU offload, node pools, shared stores); GPU HBM remains engine-managed and is observed read-only via KV events for routing.
+The configured policies share one data layer. The executor is the only part that reaches a KV location, so a badly behaved policy can spend its budget but can't hoard memory or flood the network. Placement and retention actions manage secondary tiers (engine CPU offload, node pools, shared stores); accelerator memory (GPU or TPU HBM) remains engine-managed and is observed read-only via KV events for routing.
 
 ### KV locations
 
@@ -282,6 +282,7 @@ Proposed sizing, to be confirmed with owners:
 * llm-d-router #4303: `p2p-source-producer` writes `kv.fetch` hints on `vllm.Inference` gRPC
 * llm-d-router #4207: drop client-supplied `kv_hints` on `vllm.Inference`
 * llm-d-router #4329: Send real KV block hashes in `kv.fetch` hints
+* llm-d-router #3910: preserve session and storage-location fields (`locality`, `ownership`) in vLLM KV events
 * vLLM #53421 / #53423: KV hint envelope RFC and implementation
 * vLLM #53624: secondary-tier KV hint envelope adapter
 * vLLM #70151 / #71189: CPU-tier retention leases and invalidate
