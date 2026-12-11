@@ -78,8 +78,6 @@ A location does not replace the KV index's `PodEntry`. Nothing like it exists in
 
 The two connect by key. A location registry maps each entry's pod plus tier to its location. Scoring and policies can then go from a block's entries to their locations and readers. A shared tier's events have no pod. Its entries carry the location's ID in place of a pod, for example `node-a/pool`, and the registry expands that one entry to all its readers. The KV index still records which blocks a location holds. Tier weights stay a scorer parameter.
 
-The executor has one handler for each kind of location. A handler is the code that turns an intent into operations on that kind. A location's `kind` selects it. All `engine-cpu` locations share one handler, whatever pod they are on.
-
 ### KV policies
 
 A KV policy is a plugin that decides what should happen to KV, and when. It reads what the data layer knows: KV locations, prefix matches, session state and load. It runs when a trigger fires. A trigger is an EPP hook, a lifecycle signal, or the executor's periodic tick. The policy returns intents. It never calls a location itself, which is what makes it safe for anyone to write one.
