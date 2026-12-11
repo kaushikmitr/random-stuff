@@ -126,7 +126,7 @@ Policies fall into two kinds. By default both are rules in config, run by the bu
 | Kind | What it decides | Examples |
 | :---- | :---- | :---- |
 | Retention rules | What to keep, demote or release, and for how long | By session state. Idle: retain with a TTL. Suspended: lower the retain priority on engine CPU, or `demote` on secondary tiers. Deleted: release. This can extend to block metadata when producers provide it, such as system prompts at high priority and scratchpads demoted. |
-| Placement rules | Where to move blocks, and whether a move pays | On resuming, or when a session's turns move to another location: migrate its missing blocks to the target, if transfer beats recompute within budget. |
+| Placement rules | Where to move blocks, and whether a move pays | On resuming: migrate the session's missing blocks to the pod it will run on, if transfer beats recompute within budget. |
 
 Placement rules call built-in functions for the parts that need computation:
 
@@ -239,17 +239,9 @@ plugins:
   - type: kv-placement-rules
     parameters:
       rules:
-        - on: session-moved              # a turn was routed away from its blocks
-          migrate:
-            blocks: session-delta        # only blocks missing at the destination
-            from: cheapestReadableSource()
-            to: routedLocation
-            minPrefixTokens: 4096
-            retainOnTarget: { priority: 70, ttl: 2m }
-            if: transferTime() < 0.5 * recomputeTime()
         - on: { lifecycle: resuming }    # lifecycle state (llm-d #3175)
           migrate:
-            blocks: session-delta
+            blocks: session-delta        # only blocks missing at the destination
             from: cheapestReadableSource()
             to: predictedTarget()
             retainOnTarget: { priority: 70, ttl: 2m }
@@ -271,9 +263,9 @@ The triggers use fields that other proposals already define: the request headers
 The first two reference policies are one of each kind:
 
 - **Session retention.** Retain while idle, lower the priority or demote on suspend, and release on delete.
-- **Placement.** Migrate a session's missing blocks when its turns move to another location.
+- **Placement.** On a resuming signal, migrate a session's missing blocks to the pod it will run on.
 
-Together they exercise every layer and give a baseline against pull-on-request. Placement pays off when it acts before a turn arrives. That is on a resume hint, or for the turns after a session moves. The turn that triggers the move is already served by request-time fetch.
+Together they exercise every layer and give a baseline against pull-on-request. Placement pays off when it acts before a turn arrives, which is what the resuming signal allows. A turn that is routed away from its blocks needs no placement rule. Request-time fetch serves it and lands the blocks on the new pod.
 
 ## Design choices
 
