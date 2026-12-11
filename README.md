@@ -52,19 +52,28 @@ The KV index already tracks blocks per pod and tier from KV events. Locations ad
 1. **A location identity.** A policy can then name a location, as in "retain at engine-7's CPU tier".
 2. **Who can read it.** For an engine's own CPU offload that is only the engine. For shared tiers (step 3) it is every engine on the node or in the pool, taken from topology.
 
-A location carries five things. This is a sketch, not an exact type.
+A location carries five things:
 
-| A location carries | What it is | In llm-d today |
-| :---- | :---- | :---- |
-| Identity | A stable name a policy can use, such as `engine-7/cpu` or `node-a/pool` | The index has the pod plus the tier (`PodIdentifier`, `DeviceTier`) |
-| Kind | Engine CPU, node pool or store. It selects the executor's handler. | New |
-| Tier | The medium from KV events, such as CPU or storage. The scorer weights it. | In the index |
-| Owner | Which secondary tier holds the blocks, from KV events. It is empty for the engine's own CPU tier. | llm-d decodes it (llm-d-router #3910), but the index drops it |
-| Readers | The engines that can load blocks from the location directly, with no transfer. It matters from step 3. | New |
+```
+// KVLocation: one place KV blocks can live. Pseudocode, not an exact type.
+KVLocation {
+    id       // stable name, e.g. "engine-7/cpu" or "node-a/pool"
+    kind     // engine-cpu, node-pool or store. Selects the executor's handler.
+    tier     // medium from KV events (cpu, storage, ...). The scorer weights it.
+    owner    // which secondary tier holds the blocks, from KV events. Empty for the engine's own CPU tier.
+    readers  // engines that can load blocks from it directly, with no transfer. Matters from step 3.
+}
+```
 
 Residency means that a location holds a block.
 
-A location does not replace the KV index's `PodEntry`. Each index entry keeps its per-block fields, which are `Speculative` and the KV cache group. An entry's pod plus tier map to one location, and the location holds the per-location fields above. Nothing like it exists in llm-d today.
+A location does not replace the KV index's `PodEntry`. Nothing like it exists in llm-d today.
+
+- **Each index entry keeps its per-block fields.** Those are `Speculative` and the KV cache group.
+- **An entry's pod plus tier map to one location.** The pod and tier are `PodIdentifier` and `DeviceTier`. The location holds the per-location fields above.
+- **`id` and `tier` name what the index already has.**
+- **`owner` comes from vLLM KV events.** llm-d already decodes it (llm-d-router #3910), but the index drops it today.
+- **`kind` and `readers` are new.**
 
 The two connect by key. A location registry maps each entry's pod plus tier to its location. Scoring and policies can then go from a block's entries to their locations and readers. A shared tier's events have no pod. Its entries carry the location's ID in place of a pod, for example `node-a/pool`, and the registry expands that one entry to all its readers. The KV index still records which blocks a location holds. Tier weights stay a scorer parameter.
 
