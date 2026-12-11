@@ -15,7 +15,7 @@ The framework separates two concerns. Both reuse EPP's existing data layer and p
 
 A policy can be rules in config, run by a built-in rules plugin, or custom Go. A deployment can mix the two, with at most one policy per kind. For example, retention can be rules and placement can be Go.
 
-The framework is the same for GPU and TPU serving. Policies, intents and the executor know nothing about the accelerator. Only the executor's location handlers talk to the engine. On TPU the engine already offloads KV through TPU Sync. Support for the KV hint actions there is in progress.
+The framework is accelerator-independent at the policy and intent layers. Engine-specific capabilities are implemented by the executor's location handlers. On TPU the engine already offloads KV through TPU Sync. Support for the KV hint actions there is in progress.
 
 ## Context
 
@@ -117,7 +117,7 @@ Request-time fetch is not a policy intent. It stays with routing, in the existin
 
 #### Two kinds of policy
 
-Policies fall into two kinds. Placement only adds residency: it copies blocks to a location and never removes them. Retention only keeps, demotes or removes. The two kinds therefore cannot conflict. A session that resumes elsewhere leaves its old copy behind, and that copy goes when its lease lapses or when retention releases it.
+Policies fall into two kinds. Placement only adds residency: it copies blocks to a location and never removes them. Retention only keeps, demotes or removes. The two kinds therefore have distinct responsibilities. Placement adds residency, and retention manages its lifetime. No decision to place or to remove has two owners. A session that resumes elsewhere leaves its old copy behind, and that copy goes when its lease lapses or when retention releases it.
 
 By default both kinds are rules in config, run by the built-in rules plugin.
 
@@ -138,7 +138,7 @@ Go is the alternative for either kind. A custom algorithm implements the same pl
 
 ### KV executor
 
-The executor is the one plugin that turns intents into actions on locations. Exactly one is configured. The operator chooses it. A policy author does not ship one.
+The executor is the one plugin that turns intents into actions on locations. Exactly one executor plugin is configured for each EPP replica. The operator chooses it. A policy author does not ship one. Across replicas, the executors must be logically consistent on shared KV infrastructure (see Framework contracts).
 
 The executor carries out each intent, within the budgets and only where the target location supports the action. It reports the outcome back to the data layer, so policies can tell whether their decisions paid off.
 
@@ -172,7 +172,7 @@ The framework is EPP's existing data layer and plugin model, not a new engine. K
 | KV location | Data layer: the KV index plus a location registry | The KV index's `PodEntry` (pod plus tier), from engine KV events | A location identity that policies can name. Readers for shared tiers. |
 | Triggers | EPP hooks, data-layer sources and producers | `PreRequest`, response and endpoint hooks. Prefix match, session state and load producers. | Session lineage (llm-d-router #3912). Harness hints (llm-d-router #4210). The agent lifecycle stream (llm-d #3175). |
 | KV policy | A `KVPlacementPolicy` plugin type: Go, or rules in config run by a built-in rules plugin | Nothing | The plugin type and its trigger wiring |
-| KV executor | A `KVExecutor` plugin, exactly one, with a handler per kind of location | Nothing | Inline `kv_hints` in `PreRequest`, and a background path. The engine CPU handler comes first. llm-d #3047 node pools and stores come later. |
+| KV executor | A `KVExecutor` plugin, exactly one for each EPP replica, with a handler per kind of location | Nothing | Inline `kv_hints` in `PreRequest`, and a background path. The engine CPU handler comes first. llm-d #3047 node pools and stores come later. |
 
 ## Rollout
 
@@ -214,7 +214,7 @@ Policies and the executor agree on these guarantees. Queueing, scheduling, retri
 3. **Retention is a lease, and removal is explicit.** `retain` is a priority plus a TTL that lapses unless renewed. `demote` lowers the priority and removes nothing. `release` removes. Clearing a lease, as `cpu.release` does, is not removal. Release never interrupts an active read. A retain is a preference, not a hard pin. Under memory pressure the tier can still evict, so no policy can starve engines of memory.
 4. **Ordering is the executor's.** The executor decides the order in which pending intents run. Session-scoped revisions, from llm-d #3175 where available, stop a stale trigger from overriding newer state.
 5. **A location has a stable identity, and it reports when its contents are gone.** An engine restart is one case. The location's residency is then cleared, and operations against it are cancelled.
-6. **Intents are declarative and safe to repeat.** A policy states an outcome. Emitting the same intent again has no further effect. The executor removes duplicates, orders pending intents and drops superseded ones.
+6. **Intents are declarative and safe to repeat.** A policy states an outcome. The executor handles repeated equivalent intents idempotently. A repeated retain may renew its lease, and it creates nothing new. The executor removes duplicate pending operations. A superseded intent cannot override a newer decision.
 7. **Executors on shared KV infrastructure stay logically consistent.** Each EPP replica evaluates policies and runs its own executor. Together they must behave as one. An intent takes effect once. A newer revision wins on every replica. Budgets hold for each shared location as a whole. The framework does not require a central executor, and it does not prescribe how executors coordinate.
 
 ## Example config
