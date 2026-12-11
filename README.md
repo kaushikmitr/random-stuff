@@ -50,13 +50,14 @@ A KV location is a place where blocks live. Locations are data in EPP's data lay
 type KVLocation struct {
     ID         LocationID   // stable identity, e.g. "engine-7/cpu" or "node-a/pool"
     Kind       LocationKind // engine-cpu, node-pool or store; selects the executor's handler
-    Tier       Tier         // from KV events (cpu, storage, ...); the scorer weights it
+    Tier       Tier         // from KV events (medium: cpu, storage, ...); the scorer weights it
+    Ownership  string       // which secondary tier, from KV events; empty for the engine's own CPU tier
     Readers    []EndpointID // engines that can read it; only the owner for engine CPU
     Generation uint64       // the instance behind it; residency is cleared when it changes
 }
 ```
 
-`KVLocation` does not replace the KV index's `PodEntry`. Each index entry keeps its per-block fields (`Speculative`, KV cache group); its pod plus tier (`PodIdentifier`, `DeviceTier`) map to one `KVLocation`, which holds the per-location fields. `ID` and `Tier` name what the index already has; `Readers` and `Generation` are new. The two connect by key: a location registry maps each entry's pod plus tier to its `KVLocation`, so scoring and policies go from a block's entries to their locations and readers. A shared tier's events have no pod, so its entries carry the location's ID in place of a pod (`node-a/pool`), and the registry expands that one entry to all its readers. Which blocks a location holds stays in the KV index. Tier weights stay a scorer parameter.
+`KVLocation` does not replace the KV index's `PodEntry`. Each index entry keeps its per-block fields (`Speculative`, KV cache group); its pod plus tier (`PodIdentifier`, `DeviceTier`) map to one `KVLocation`, which holds the per-location fields. `ID` and `Tier` name what the index already has; `Ownership` comes from vLLM KV events, which llm-d already decodes (llm-d-router #3910) but the index drops today; `Readers` and `Generation` are new. Nothing like `KVLocation` exists in llm-d today. The two connect by key: a location registry maps each entry's pod plus tier to its `KVLocation`, so scoring and policies go from a block's entries to their locations and readers. A shared tier's events have no pod, so its entries carry the location's ID in place of a pod (`node-a/pool`), and the registry expands that one entry to all its readers. Which blocks a location holds stays in the KV index. Tier weights stay a scorer parameter.
 
 A location's `Kind` picks the executor's handler for it: every `engine-cpu` location, whichever engine, goes through the same handler. Adding a tier means adding a handler to the executor and having its owner emit KV events. When a move needs a source, the policy picks it; the wire action goes to the source (`kv.prefetch`/`kv.move`) or the destination (#2409). A shared store can also stay unindexed: policies can still migrate from it, and the hit shows up once the blocks land in an engine's CPU tier.
 
