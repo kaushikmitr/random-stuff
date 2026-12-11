@@ -161,7 +161,7 @@ The executor's config lists the kinds of location it handles. Each kind is a han
 The executor carries out intents in two ways:
 
 * **Inline, on a live request.** This applies when the intent targets the engine a request is already going to. The executor encodes the intent as envelope actions and attaches them to the request as `kv_hints` on the `vllm.Inference` gRPC API. It does this in `PreRequest`, as llm-d-router #4303 does for `kv.fetch`. There is no extra network call, and it works with vLLM today.
-* **In the background, with no request.** Everything else goes on a queue: prefetch and move, renewing an idle session's lease, and release driven by a lifecycle signal. `Submit` returns at once, so the executor never adds latency to routing. The executor's background work starts with EPP, like other background data sources. It runs the pending intents within budgets, tracks transfers in flight and processes cancellations. For engines it uses the connector control RPC (vLLM #68331, plus a gRPC `Control` method). For llm-d #3047 node pools it uses the pool daemon, which needs new envelope support.
+* **In the background, with no request.** Everything else runs this way: prefetch and move, renewing an idle session's lease, and release driven by a lifecycle signal. `Submit` returns at once, so the executor never adds latency to routing. The executor's background work starts with EPP, like other background data sources. It runs the pending intents within budgets, tracks transfers in flight and processes cancellations. For engines it uses the connector control RPC (vLLM #68331, plus a gRPC `Control` method). For llm-d #3047 node pools it uses the pool daemon, which needs new envelope support.
 
 ## Mapping onto EPP
 
