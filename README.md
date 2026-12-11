@@ -6,15 +6,14 @@ Kaushik Mitra · Dec 9, 2026
 ## Summary
 
 - **Premise:** Agent sessions come back predictably, but llm-d acts on KV only when a request arrives: nothing moves, keeps or drops a session's KV ahead of its next turn, and different workloads want different policies for doing so.
-- **Proposal:** A policy framework in EPP: KV locations in the data layer, pluggable policies that decide what should happen to KV and emit it as intents (migrate, retain, demote, release), and one executor that executes those intents within budgets, with a handler for each type of location it is configured for, such as engine CPU offload or node pools.
+- **Proposal:** A policy framework in EPP: KV locations in the data layer, pluggable policies that decide what should happen to KV and emit it as intents (migrate, retain, demote, release), and one executor that executes those intents within budgets.
 
 Build a framework in EPP for programmable KV placement and lifecycle management. Deployments plug in their own policies for what KV to move, retain, demote or release, and when, without the framework prescribing an algorithm, optimization objective or workload assumption.
 
-The framework separates three concerns, and reuses EPP's existing data layer and plugin model for all of them:
+The framework separates two concerns, and reuses EPP's existing data layer and plugin model for all of them:
 
 - **Policy plugins** decide what should happen, including intent ordering and precedence, and emit intents.
 - **The executor** executes those intents safely, enforcing budgets, managing operation lifecycles and reporting outcomes. Queueing, scheduling, retries and concurrency control are executor implementation choices.
-- **Location handlers** inside the executor, one per kind of KV location, translate intents into operations on that location: an engine's CPU offload, a node's shared pool, or a fleet-wide store.
 
 Policies can be rules in config, run by a built-in rules plugin, or custom Go. A deployment can mix the two, with at most one policy per kind: for example, retention as rules and placement in Go.
 
