@@ -144,7 +144,7 @@ The executor is the one plugin that turns intents into actions on locations. Exa
 
 The executor carries out each intent, within the budgets and only where the target location supports the action. It reports the outcome back to the data layer, so policies can tell whether their moves paid off.
 
-The executor keeps engine leases short and renews them in the background while the policy's retain is still in force. If the router or a signal is lost, the KV is then freed soon. Policies never see how the executor acts.
+The executor keeps engine leases short and renews them in the background while the policy's retain is still in force. If EPP crashes, the renewals stop and the engine frees the KV soon after. Policies never see how the executor acts.
 
 ```go
 // KVExecutor carries out intents. Illustrative.
