@@ -10,7 +10,7 @@ We propose a framework in EPP for programmable KV placement and lifecycle manage
 
 The framework separates two concerns. Both reuse EPP's existing data layer and plugin model.
 
-- **Policy plugins decide what should happen.** They read KV locations and session state from the data layer. They emit intents: retain, demote, release, migrate, cancel. They give each intent a priority.
+- **Policy plugins decide what should happen.** They read KV locations and session state from the data layer. They emit intents: retain, demote, release, migrate, cancel.
 - **One executor carries out the intents safely.** It enforces budgets, manages each operation's lifecycle and reports outcomes. Queueing, scheduling, retries and concurrency control are its implementation choices.
 
 A policy can be rules in config, run by a built-in rules plugin, or custom Go. A deployment can mix the two, with at most one policy per kind. For example, retention can be rules and placement can be Go.
@@ -97,8 +97,7 @@ type Intent struct {
     Target   LocationID   // where the outcome applies
     Source   LocationID   // for migrate: where to copy from, chosen by the policy
     Move     bool         // for migrate: release the source once the target is confirmed
-    Priority int          // how much this intent matters. The executor orders pending intents by it.
-    Lease    *Lease       // for retain: eviction priority and TTL. Not the same as Priority above.
+    Lease    *Lease       // for retain: priority and TTL
     Revision uint64       // newer intents for the same session supersede older ones
 }
 ```
@@ -214,7 +213,7 @@ Policies and the executor agree on these guarantees. Queueing, scheduling, retri
 2. **Block identity depends on the location.** Each kind of location declares its identity domain: hash scheme, block size, model, tokenizer, LoRA and multimodal inputs. Blocks move only between compatible locations. A 64-bit engine hash is not a portable storage key.
 3. **A move releases its source only after the destination is confirmed.** Confirmation is a KV event or the location's completion report. Acceptance is never reported as completion.
 4. **Retention is a lease, and removal is explicit.** `retain` is a priority plus a TTL that lapses unless renewed. `demote` lowers the priority and removes nothing. `release` removes. Clearing a lease, as `cpu.release` does, is not removal. Release never interrupts an active read.
-5. **Ordering is the executor's.** A policy gives each intent a priority. The executor orders pending intents by priority, within budgets. The operator sets precedence across policy kinds. Session-scoped revisions, from llm-d #3175 where available, stop a stale trigger from overriding newer state.
+5. **Ordering is the executor's.** The executor decides the order in which pending intents run. The operator sets precedence across policy kinds. Session-scoped revisions, from llm-d #3175 where available, stop a stale trigger from overriding newer state.
 6. **A location has a stable identity, and it reports when its contents are gone.** An engine restart is one case. The location's residency is then cleared, and operations against it are cancelled.
 
 ## Example config
