@@ -213,7 +213,8 @@ Policies and the executor agree on these guarantees. Queueing, scheduling, retri
 4. **Retention is a lease, and removal is explicit.** `retain` is a priority plus a TTL that lapses unless renewed. `demote` lowers the priority and removes nothing. `release` removes. Clearing a lease, as `cpu.release` does, is not removal. Release never interrupts an active read.
 5. **Ordering is the executor's.** The executor decides the order in which pending intents run. Session-scoped revisions, from llm-d #3175 where available, stop a stale trigger from overriding newer state.
 6. **A location has a stable identity, and it reports when its contents are gone.** An engine restart is one case. The location's residency is then cleared, and operations against it are cancelled.
-7. **Executors on shared KV infrastructure stay logically consistent.** Each EPP replica evaluates policies and runs its own executor. Together they must behave as one. An intent takes effect once. A newer revision wins on every replica. Budgets hold for each shared location as a whole. The framework does not require a central executor, and it does not prescribe how executors coordinate.
+7. **Intents are declarative and safe to repeat.** A policy states an outcome. Emitting the same intent again has no further effect. The executor removes duplicates, orders pending intents and drops superseded ones.
+8. **Executors on shared KV infrastructure stay logically consistent.** Each EPP replica evaluates policies and runs its own executor. Together they must behave as one. An intent takes effect once. A newer revision wins on every replica. Budgets hold for each shared location as a whole. The framework does not require a central executor, and it does not prescribe how executors coordinate.
 
 ## Example config
 
