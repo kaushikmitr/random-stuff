@@ -77,7 +77,9 @@ A location does not replace the KV index's `PodEntry`. Nothing like it exists in
 
 The two connect by key. A location registry maps each entry's pod plus tier to its location. Scoring and policies can then go from a block's entries to their locations and readers. A shared tier's events have no pod. Its entries carry the location's ID in place of a pod, for example `node-a/pool`, and the registry expands that one entry to all its readers. The KV index still records which blocks a location holds. Tier weights stay a scorer parameter.
 
-A location's `Kind` picks the executor's handler for it. Every `engine-cpu` location, whichever engine, goes through the same handler. Adding a tier means adding a handler to the executor and having the tier's owner emit KV events.
+The executor has one handler for each kind of location. A handler is the code that turns an intent into operations on that kind. A location's `kind` selects it. All `engine-cpu` locations share one handler, whatever pod they are on.
+
+Supporting a new kind of location takes two things. The executor gets a handler for it. The store behind it emits KV events, so the index knows what it holds.
 
 When a move needs a source, the policy picks it. The wire action goes to the source (`kv.prefetch` or `kv.move`) or to the destination (llm-d-router #2409).
 
